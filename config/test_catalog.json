@@ -1,13 +1,44 @@
 {
   "_note": "plausible_min and plausible_max are deliberately wide sanity bounds to catch parsing glitches (such as a dropped decimal point), NOT clinical reference limits.",
+  "_unit_note": "Scale factors are allowed ONLY for exact identities (1 cumm = 1 uL = 1 mm3; 10^9/L = 10^3/uL; 10^12/L = 10^6/uL; 1 lakh = 10^5). plausible_min and plausible_max are expressed in canonical_unit.",
   "entries": [
     {
       "test_id": "CBC_HEMOGLOBIN",
       "canonical_name": "Hemoglobin",
       "category": "CBC",
-      "aliases": ["hemoglobin", "haemoglobin", "hb", "hgb"],
+      "aliases": [
+        "hemoglobin",
+        "haemoglobin",
+        "hb",
+        "hgb"
+      ],
       "canonical_unit": "g/dL",
-      "unit_aliases": ["g/dL", "gm/dL", "g/dl", "gm/dl", "g%", "gm%"],
+      "unit_aliases": [
+        {
+          "text": "g/dL",
+          "factor": 1.0
+        },
+        {
+          "text": "gm/dL",
+          "factor": 1.0
+        },
+        {
+          "text": "g/dl",
+          "factor": 1.0
+        },
+        {
+          "text": "gm/dl",
+          "factor": 1.0
+        },
+        {
+          "text": "g%",
+          "factor": 1.0
+        },
+        {
+          "text": "gm%",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 1.0,
       "plausible_max": 30.0
     },
@@ -15,9 +46,72 @@
       "test_id": "CBC_RBC",
       "canonical_name": "RBC Count",
       "category": "CBC",
-      "aliases": ["rbc", "rbc count", "red blood cell count", "total rbc", "erythrocytes"],
+      "aliases": [
+        "rbc",
+        "rbc count",
+        "red blood cell count",
+        "total rbc",
+        "erythrocytes"
+      ],
       "canonical_unit": "10^6/uL",
-      "unit_aliases": ["10^6/uL", "10^6/ul", "million/uL", "million/cumm", "mill/cumm", "mill/mm3", "10^12/L"],
+      "unit_aliases": [
+        {
+          "text": "10^6/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "10*6/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "x10^6/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "10^6/cumm",
+          "factor": 1.0
+        },
+        {
+          "text": "x10^6/cumm",
+          "factor": 1.0
+        },
+        {
+          "text": "mill/cumm",
+          "factor": 1.0
+        },
+        {
+          "text": "million/cumm",
+          "factor": 1.0
+        },
+        {
+          "text": "millions/cumm",
+          "factor": 1.0
+        },
+        {
+          "text": "mil/cumm",
+          "factor": 1.0
+        },
+        {
+          "text": "mill/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "million/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "million/mm3",
+          "factor": 1.0
+        },
+        {
+          "text": "10^12/L",
+          "factor": 1.0
+        },
+        {
+          "text": "x10^12/L",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 0.5,
       "plausible_max": 12.0
     },
@@ -25,9 +119,20 @@
       "test_id": "CBC_HEMATOCRIT",
       "canonical_name": "Hematocrit (PCV)",
       "category": "CBC",
-      "aliases": ["hematocrit", "haematocrit", "hct", "pcv", "packed cell volume"],
+      "aliases": [
+        "hematocrit",
+        "haematocrit",
+        "hct",
+        "pcv",
+        "packed cell volume"
+      ],
       "canonical_unit": "%",
-      "unit_aliases": ["%"],
+      "unit_aliases": [
+        {
+          "text": "%",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 5.0,
       "plausible_max": 85.0
     },
@@ -35,9 +140,25 @@
       "test_id": "CBC_MCV",
       "canonical_name": "MCV",
       "category": "CBC",
-      "aliases": ["mcv", "mean corpuscular volume"],
+      "aliases": [
+        "mcv",
+        "mean corpuscular volume"
+      ],
       "canonical_unit": "fL",
-      "unit_aliases": ["fL", "fl", "um^3"],
+      "unit_aliases": [
+        {
+          "text": "fL",
+          "factor": 1.0
+        },
+        {
+          "text": "fl",
+          "factor": 1.0
+        },
+        {
+          "text": "um^3",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 30.0,
       "plausible_max": 180.0
     },
@@ -45,9 +166,18 @@
       "test_id": "CBC_MCH",
       "canonical_name": "MCH",
       "category": "CBC",
-      "aliases": ["mch", "mean corpuscular hemoglobin", "mean corpuscular haemoglobin"],
+      "aliases": [
+        "mch",
+        "mean corpuscular hemoglobin",
+        "mean corpuscular haemoglobin"
+      ],
       "canonical_unit": "pg",
-      "unit_aliases": ["pg"],
+      "unit_aliases": [
+        {
+          "text": "pg",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 5.0,
       "plausible_max": 70.0
     },
@@ -55,9 +185,25 @@
       "test_id": "CBC_MCHC",
       "canonical_name": "MCHC",
       "category": "CBC",
-      "aliases": ["mchc", "mean corpuscular hemoglobin concentration"],
+      "aliases": [
+        "mchc",
+        "mean corpuscular hemoglobin concentration"
+      ],
       "canonical_unit": "g/dL",
-      "unit_aliases": ["g/dL", "gm/dL", "g/dl", "%"],
+      "unit_aliases": [
+        {
+          "text": "g/dL",
+          "factor": 1.0
+        },
+        {
+          "text": "gm/dL",
+          "factor": 1.0
+        },
+        {
+          "text": "g/dl",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 15.0,
       "plausible_max": 50.0
     },
@@ -65,9 +211,19 @@
       "test_id": "CBC_RDW",
       "canonical_name": "RDW",
       "category": "CBC",
-      "aliases": ["rdw", "rdw cv", "rdw-cv", "red cell distribution width"],
+      "aliases": [
+        "rdw",
+        "rdw cv",
+        "rdw-cv",
+        "red cell distribution width"
+      ],
       "canonical_unit": "%",
-      "unit_aliases": ["%"],
+      "unit_aliases": [
+        {
+          "text": "%",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 5.0,
       "plausible_max": 45.0
     },
@@ -75,9 +231,98 @@
       "test_id": "CBC_WBC",
       "canonical_name": "Total WBC Count",
       "category": "CBC",
-      "aliases": ["wbc", "wbc count", "total wbc", "total wbc count", "tlc", "total leukocyte count", "total leucocyte count"],
+      "aliases": [
+        "wbc",
+        "wbc count",
+        "total wbc",
+        "total wbc count",
+        "tlc",
+        "total leukocyte count",
+        "total leucocyte count"
+      ],
       "canonical_unit": "10^3/uL",
-      "unit_aliases": ["10^3/uL", "10^3/ul", "thou/uL", "thou/cumm", "10^9/L", "x10^3/uL"],
+      "unit_aliases": [
+        {
+          "text": "10^3/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "10³/µL",
+          "factor": 1.0
+        },
+        {
+          "text": "10*3/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "x10^3/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "10^3/mm3",
+          "factor": 1.0
+        },
+        {
+          "text": "thou/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "thou/mm3",
+          "factor": 1.0
+        },
+        {
+          "text": "thou/cumm",
+          "factor": 1.0
+        },
+        {
+          "text": "K/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "10^9/L",
+          "factor": 1.0
+        },
+        {
+          "text": "x10^9/L",
+          "factor": 1.0
+        },
+        {
+          "text": "/cumm",
+          "factor": 0.001
+        },
+        {
+          "text": "cells/cumm",
+          "factor": 0.001
+        },
+        {
+          "text": "per cumm",
+          "factor": 0.001
+        },
+        {
+          "text": "/cmm",
+          "factor": 0.001
+        },
+        {
+          "text": "cumm",
+          "factor": 0.001
+        },
+        {
+          "text": "/mm3",
+          "factor": 0.001
+        },
+        {
+          "text": "cells/mm3",
+          "factor": 0.001
+        },
+        {
+          "text": "/uL",
+          "factor": 0.001
+        },
+        {
+          "text": "cells/uL",
+          "factor": 0.001
+        }
+      ],
       "plausible_min": 0.1,
       "plausible_max": 500.0
     },
@@ -85,9 +330,106 @@
       "test_id": "CBC_PLATELETS",
       "canonical_name": "Platelet Count",
       "category": "CBC",
-      "aliases": ["platelet count", "platelets", "plt"],
+      "aliases": [
+        "platelet count",
+        "platelets",
+        "plt"
+      ],
       "canonical_unit": "10^3/uL",
-      "unit_aliases": ["10^3/uL", "10^3/ul", "thou/uL", "thou/cumm", "10^9/L", "lakhs/cumm"],
+      "unit_aliases": [
+        {
+          "text": "10^3/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "10³/µL",
+          "factor": 1.0
+        },
+        {
+          "text": "10*3/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "x10^3/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "10^3/mm3",
+          "factor": 1.0
+        },
+        {
+          "text": "thou/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "thou/mm3",
+          "factor": 1.0
+        },
+        {
+          "text": "thou/cumm",
+          "factor": 1.0
+        },
+        {
+          "text": "K/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "10^9/L",
+          "factor": 1.0
+        },
+        {
+          "text": "x10^9/L",
+          "factor": 1.0
+        },
+        {
+          "text": "/cumm",
+          "factor": 0.001
+        },
+        {
+          "text": "cells/cumm",
+          "factor": 0.001
+        },
+        {
+          "text": "per cumm",
+          "factor": 0.001
+        },
+        {
+          "text": "/cmm",
+          "factor": 0.001
+        },
+        {
+          "text": "cumm",
+          "factor": 0.001
+        },
+        {
+          "text": "/mm3",
+          "factor": 0.001
+        },
+        {
+          "text": "cells/mm3",
+          "factor": 0.001
+        },
+        {
+          "text": "/uL",
+          "factor": 0.001
+        },
+        {
+          "text": "cells/uL",
+          "factor": 0.001
+        },
+        {
+          "text": "lakhs/cumm",
+          "factor": 100.0
+        },
+        {
+          "text": "lakh/cumm",
+          "factor": 100.0
+        },
+        {
+          "text": "lakhs/uL",
+          "factor": 100.0
+        }
+      ],
       "plausible_min": 1.0,
       "plausible_max": 3000.0
     },
@@ -95,9 +437,19 @@
       "test_id": "CBC_NEUTROPHILS_PCT",
       "canonical_name": "Neutrophils %",
       "category": "CBC",
-      "aliases": ["neutrophils", "neutrophils %", "neutrophil", "polymorphs"],
+      "aliases": [
+        "neutrophils",
+        "neutrophils %",
+        "neutrophil",
+        "polymorphs"
+      ],
       "canonical_unit": "%",
-      "unit_aliases": ["%"],
+      "unit_aliases": [
+        {
+          "text": "%",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 0.0,
       "plausible_max": 100.0
     },
@@ -105,9 +457,95 @@
       "test_id": "CBC_NEUTROPHILS_ABS",
       "canonical_name": "Absolute Neutrophil Count",
       "category": "CBC",
-      "aliases": ["neutrophils", "absolute neutrophil count", "anc", "neutrophils absolute"],
+      "aliases": [
+        "neutrophils",
+        "absolute neutrophil count",
+        "anc",
+        "neutrophils absolute"
+      ],
       "canonical_unit": "10^3/uL",
-      "unit_aliases": ["10^3/uL", "10^3/ul", "thou/uL", "thou/cumm", "10^9/L"],
+      "unit_aliases": [
+        {
+          "text": "10^3/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "10³/µL",
+          "factor": 1.0
+        },
+        {
+          "text": "10*3/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "x10^3/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "10^3/mm3",
+          "factor": 1.0
+        },
+        {
+          "text": "thou/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "thou/mm3",
+          "factor": 1.0
+        },
+        {
+          "text": "thou/cumm",
+          "factor": 1.0
+        },
+        {
+          "text": "K/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "10^9/L",
+          "factor": 1.0
+        },
+        {
+          "text": "x10^9/L",
+          "factor": 1.0
+        },
+        {
+          "text": "/cumm",
+          "factor": 0.001
+        },
+        {
+          "text": "cells/cumm",
+          "factor": 0.001
+        },
+        {
+          "text": "per cumm",
+          "factor": 0.001
+        },
+        {
+          "text": "/cmm",
+          "factor": 0.001
+        },
+        {
+          "text": "cumm",
+          "factor": 0.001
+        },
+        {
+          "text": "/mm3",
+          "factor": 0.001
+        },
+        {
+          "text": "cells/mm3",
+          "factor": 0.001
+        },
+        {
+          "text": "/uL",
+          "factor": 0.001
+        },
+        {
+          "text": "cells/uL",
+          "factor": 0.001
+        }
+      ],
       "plausible_min": 0.0,
       "plausible_max": 200.0
     },
@@ -115,9 +553,18 @@
       "test_id": "CBC_LYMPHOCYTES_PCT",
       "canonical_name": "Lymphocytes %",
       "category": "CBC",
-      "aliases": ["lymphocytes", "lymphocytes %", "lymphocyte"],
+      "aliases": [
+        "lymphocytes",
+        "lymphocytes %",
+        "lymphocyte"
+      ],
       "canonical_unit": "%",
-      "unit_aliases": ["%"],
+      "unit_aliases": [
+        {
+          "text": "%",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 0.0,
       "plausible_max": 100.0
     },
@@ -125,9 +572,95 @@
       "test_id": "CBC_LYMPHOCYTES_ABS",
       "canonical_name": "Absolute Lymphocyte Count",
       "category": "CBC",
-      "aliases": ["lymphocytes", "absolute lymphocyte count", "alc", "lymphocytes absolute"],
+      "aliases": [
+        "lymphocytes",
+        "absolute lymphocyte count",
+        "alc",
+        "lymphocytes absolute"
+      ],
       "canonical_unit": "10^3/uL",
-      "unit_aliases": ["10^3/uL", "10^3/ul", "thou/uL", "thou/cumm", "10^9/L"],
+      "unit_aliases": [
+        {
+          "text": "10^3/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "10³/µL",
+          "factor": 1.0
+        },
+        {
+          "text": "10*3/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "x10^3/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "10^3/mm3",
+          "factor": 1.0
+        },
+        {
+          "text": "thou/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "thou/mm3",
+          "factor": 1.0
+        },
+        {
+          "text": "thou/cumm",
+          "factor": 1.0
+        },
+        {
+          "text": "K/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "10^9/L",
+          "factor": 1.0
+        },
+        {
+          "text": "x10^9/L",
+          "factor": 1.0
+        },
+        {
+          "text": "/cumm",
+          "factor": 0.001
+        },
+        {
+          "text": "cells/cumm",
+          "factor": 0.001
+        },
+        {
+          "text": "per cumm",
+          "factor": 0.001
+        },
+        {
+          "text": "/cmm",
+          "factor": 0.001
+        },
+        {
+          "text": "cumm",
+          "factor": 0.001
+        },
+        {
+          "text": "/mm3",
+          "factor": 0.001
+        },
+        {
+          "text": "cells/mm3",
+          "factor": 0.001
+        },
+        {
+          "text": "/uL",
+          "factor": 0.001
+        },
+        {
+          "text": "cells/uL",
+          "factor": 0.001
+        }
+      ],
       "plausible_min": 0.0,
       "plausible_max": 200.0
     },
@@ -135,9 +668,18 @@
       "test_id": "CBC_MONOCYTES_PCT",
       "canonical_name": "Monocytes %",
       "category": "CBC",
-      "aliases": ["monocytes", "monocytes %", "monocyte"],
+      "aliases": [
+        "monocytes",
+        "monocytes %",
+        "monocyte"
+      ],
       "canonical_unit": "%",
-      "unit_aliases": ["%"],
+      "unit_aliases": [
+        {
+          "text": "%",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 0.0,
       "plausible_max": 100.0
     },
@@ -145,9 +687,94 @@
       "test_id": "CBC_MONOCYTES_ABS",
       "canonical_name": "Absolute Monocyte Count",
       "category": "CBC",
-      "aliases": ["monocytes", "absolute monocyte count", "monocytes absolute"],
+      "aliases": [
+        "monocytes",
+        "absolute monocyte count",
+        "monocytes absolute"
+      ],
       "canonical_unit": "10^3/uL",
-      "unit_aliases": ["10^3/uL", "10^3/ul", "thou/uL", "thou/cumm", "10^9/L"],
+      "unit_aliases": [
+        {
+          "text": "10^3/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "10³/µL",
+          "factor": 1.0
+        },
+        {
+          "text": "10*3/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "x10^3/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "10^3/mm3",
+          "factor": 1.0
+        },
+        {
+          "text": "thou/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "thou/mm3",
+          "factor": 1.0
+        },
+        {
+          "text": "thou/cumm",
+          "factor": 1.0
+        },
+        {
+          "text": "K/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "10^9/L",
+          "factor": 1.0
+        },
+        {
+          "text": "x10^9/L",
+          "factor": 1.0
+        },
+        {
+          "text": "/cumm",
+          "factor": 0.001
+        },
+        {
+          "text": "cells/cumm",
+          "factor": 0.001
+        },
+        {
+          "text": "per cumm",
+          "factor": 0.001
+        },
+        {
+          "text": "/cmm",
+          "factor": 0.001
+        },
+        {
+          "text": "cumm",
+          "factor": 0.001
+        },
+        {
+          "text": "/mm3",
+          "factor": 0.001
+        },
+        {
+          "text": "cells/mm3",
+          "factor": 0.001
+        },
+        {
+          "text": "/uL",
+          "factor": 0.001
+        },
+        {
+          "text": "cells/uL",
+          "factor": 0.001
+        }
+      ],
       "plausible_min": 0.0,
       "plausible_max": 50.0
     },
@@ -155,9 +782,18 @@
       "test_id": "CBC_EOSINOPHILS_PCT",
       "canonical_name": "Eosinophils %",
       "category": "CBC",
-      "aliases": ["eosinophils", "eosinophils %", "eosinophil"],
+      "aliases": [
+        "eosinophils",
+        "eosinophils %",
+        "eosinophil"
+      ],
       "canonical_unit": "%",
-      "unit_aliases": ["%"],
+      "unit_aliases": [
+        {
+          "text": "%",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 0.0,
       "plausible_max": 100.0
     },
@@ -165,9 +801,95 @@
       "test_id": "CBC_EOSINOPHILS_ABS",
       "canonical_name": "Absolute Eosinophil Count",
       "category": "CBC",
-      "aliases": ["eosinophils", "absolute eosinophil count", "aec", "eosinophils absolute"],
+      "aliases": [
+        "eosinophils",
+        "absolute eosinophil count",
+        "aec",
+        "eosinophils absolute"
+      ],
       "canonical_unit": "10^3/uL",
-      "unit_aliases": ["10^3/uL", "10^3/ul", "thou/uL", "thou/cumm", "10^9/L"],
+      "unit_aliases": [
+        {
+          "text": "10^3/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "10³/µL",
+          "factor": 1.0
+        },
+        {
+          "text": "10*3/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "x10^3/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "10^3/mm3",
+          "factor": 1.0
+        },
+        {
+          "text": "thou/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "thou/mm3",
+          "factor": 1.0
+        },
+        {
+          "text": "thou/cumm",
+          "factor": 1.0
+        },
+        {
+          "text": "K/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "10^9/L",
+          "factor": 1.0
+        },
+        {
+          "text": "x10^9/L",
+          "factor": 1.0
+        },
+        {
+          "text": "/cumm",
+          "factor": 0.001
+        },
+        {
+          "text": "cells/cumm",
+          "factor": 0.001
+        },
+        {
+          "text": "per cumm",
+          "factor": 0.001
+        },
+        {
+          "text": "/cmm",
+          "factor": 0.001
+        },
+        {
+          "text": "cumm",
+          "factor": 0.001
+        },
+        {
+          "text": "/mm3",
+          "factor": 0.001
+        },
+        {
+          "text": "cells/mm3",
+          "factor": 0.001
+        },
+        {
+          "text": "/uL",
+          "factor": 0.001
+        },
+        {
+          "text": "cells/uL",
+          "factor": 0.001
+        }
+      ],
       "plausible_min": 0.0,
       "plausible_max": 50.0
     },
@@ -175,9 +897,18 @@
       "test_id": "CBC_BASOPHILS_PCT",
       "canonical_name": "Basophils %",
       "category": "CBC",
-      "aliases": ["basophils", "basophils %", "basophil"],
+      "aliases": [
+        "basophils",
+        "basophils %",
+        "basophil"
+      ],
       "canonical_unit": "%",
-      "unit_aliases": ["%"],
+      "unit_aliases": [
+        {
+          "text": "%",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 0.0,
       "plausible_max": 100.0
     },
@@ -185,9 +916,94 @@
       "test_id": "CBC_BASOPHILS_ABS",
       "canonical_name": "Absolute Basophil Count",
       "category": "CBC",
-      "aliases": ["basophils", "absolute basophil count", "basophils absolute"],
+      "aliases": [
+        "basophils",
+        "absolute basophil count",
+        "basophils absolute"
+      ],
       "canonical_unit": "10^3/uL",
-      "unit_aliases": ["10^3/uL", "10^3/ul", "thou/uL", "thou/cumm", "10^9/L"],
+      "unit_aliases": [
+        {
+          "text": "10^3/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "10³/µL",
+          "factor": 1.0
+        },
+        {
+          "text": "10*3/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "x10^3/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "10^3/mm3",
+          "factor": 1.0
+        },
+        {
+          "text": "thou/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "thou/mm3",
+          "factor": 1.0
+        },
+        {
+          "text": "thou/cumm",
+          "factor": 1.0
+        },
+        {
+          "text": "K/uL",
+          "factor": 1.0
+        },
+        {
+          "text": "10^9/L",
+          "factor": 1.0
+        },
+        {
+          "text": "x10^9/L",
+          "factor": 1.0
+        },
+        {
+          "text": "/cumm",
+          "factor": 0.001
+        },
+        {
+          "text": "cells/cumm",
+          "factor": 0.001
+        },
+        {
+          "text": "per cumm",
+          "factor": 0.001
+        },
+        {
+          "text": "/cmm",
+          "factor": 0.001
+        },
+        {
+          "text": "cumm",
+          "factor": 0.001
+        },
+        {
+          "text": "/mm3",
+          "factor": 0.001
+        },
+        {
+          "text": "cells/mm3",
+          "factor": 0.001
+        },
+        {
+          "text": "/uL",
+          "factor": 0.001
+        },
+        {
+          "text": "cells/uL",
+          "factor": 0.001
+        }
+      ],
       "plausible_min": 0.0,
       "plausible_max": 20.0
     },
@@ -195,9 +1011,28 @@
       "test_id": "GLUCOSE_FASTING",
       "canonical_name": "Fasting Glucose",
       "category": "Sugar",
-      "aliases": ["fasting glucose", "fasting blood sugar", "fbs", "blood glucose fasting", "glucose fasting"],
+      "aliases": [
+        "fasting glucose",
+        "fasting blood sugar",
+        "fbs",
+        "blood glucose fasting",
+        "glucose fasting"
+      ],
       "canonical_unit": "mg/dL",
-      "unit_aliases": ["mg/dL", "mg/dl", "mg%"],
+      "unit_aliases": [
+        {
+          "text": "mg/dL",
+          "factor": 1.0
+        },
+        {
+          "text": "mg/dl",
+          "factor": 1.0
+        },
+        {
+          "text": "mg%",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 10.0,
       "plausible_max": 1500.0
     },
@@ -205,9 +1040,19 @@
       "test_id": "HBA1C",
       "canonical_name": "HbA1c",
       "category": "Sugar",
-      "aliases": ["hba1c", "glycated hemoglobin", "glycosylated hemoglobin", "a1c"],
+      "aliases": [
+        "hba1c",
+        "glycated hemoglobin",
+        "glycosylated hemoglobin",
+        "a1c"
+      ],
       "canonical_unit": "%",
-      "unit_aliases": ["%"],
+      "unit_aliases": [
+        {
+          "text": "%",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 2.0,
       "plausible_max": 25.0
     },
@@ -215,9 +1060,23 @@
       "test_id": "CHOLESTEROL_TOTAL",
       "canonical_name": "Total Cholesterol",
       "category": "Lipids",
-      "aliases": ["total cholesterol", "cholesterol total", "serum cholesterol", "cholesterol"],
+      "aliases": [
+        "total cholesterol",
+        "cholesterol total",
+        "serum cholesterol",
+        "cholesterol"
+      ],
       "canonical_unit": "mg/dL",
-      "unit_aliases": ["mg/dL", "mg/dl"],
+      "unit_aliases": [
+        {
+          "text": "mg/dL",
+          "factor": 1.0
+        },
+        {
+          "text": "mg/dl",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 20.0,
       "plausible_max": 1500.0
     },
@@ -225,9 +1084,23 @@
       "test_id": "TRIGLYCERIDES",
       "canonical_name": "Triglycerides",
       "category": "Lipids",
-      "aliases": ["triglycerides", "serum triglycerides", "tg", "tgl"],
+      "aliases": [
+        "triglycerides",
+        "serum triglycerides",
+        "tg",
+        "tgl"
+      ],
       "canonical_unit": "mg/dL",
-      "unit_aliases": ["mg/dL", "mg/dl"],
+      "unit_aliases": [
+        {
+          "text": "mg/dL",
+          "factor": 1.0
+        },
+        {
+          "text": "mg/dl",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 10.0,
       "plausible_max": 5000.0
     },
@@ -235,9 +1108,23 @@
       "test_id": "HDL_CHOLESTEROL",
       "canonical_name": "HDL Cholesterol",
       "category": "Lipids",
-      "aliases": ["hdl", "hdl cholesterol", "cholesterol hdl", "hdl-c"],
+      "aliases": [
+        "hdl",
+        "hdl cholesterol",
+        "cholesterol hdl",
+        "hdl-c"
+      ],
       "canonical_unit": "mg/dL",
-      "unit_aliases": ["mg/dL", "mg/dl"],
+      "unit_aliases": [
+        {
+          "text": "mg/dL",
+          "factor": 1.0
+        },
+        {
+          "text": "mg/dl",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 5.0,
       "plausible_max": 250.0
     },
@@ -245,9 +1132,23 @@
       "test_id": "LDL_CHOLESTEROL",
       "canonical_name": "LDL Cholesterol",
       "category": "Lipids",
-      "aliases": ["ldl", "ldl cholesterol", "cholesterol ldl", "ldl-c"],
+      "aliases": [
+        "ldl",
+        "ldl cholesterol",
+        "cholesterol ldl",
+        "ldl-c"
+      ],
       "canonical_unit": "mg/dL",
-      "unit_aliases": ["mg/dL", "mg/dl"],
+      "unit_aliases": [
+        {
+          "text": "mg/dL",
+          "factor": 1.0
+        },
+        {
+          "text": "mg/dl",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 5.0,
       "plausible_max": 1000.0
     },
@@ -255,9 +1156,23 @@
       "test_id": "VLDL_CHOLESTEROL",
       "canonical_name": "VLDL Cholesterol",
       "category": "Lipids",
-      "aliases": ["vldl", "vldl cholesterol", "cholesterol vldl", "vldl-c"],
+      "aliases": [
+        "vldl",
+        "vldl cholesterol",
+        "cholesterol vldl",
+        "vldl-c"
+      ],
       "canonical_unit": "mg/dL",
-      "unit_aliases": ["mg/dL", "mg/dl"],
+      "unit_aliases": [
+        {
+          "text": "mg/dL",
+          "factor": 1.0
+        },
+        {
+          "text": "mg/dl",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 1.0,
       "plausible_max": 500.0
     },
@@ -265,9 +1180,22 @@
       "test_id": "CREATININE",
       "canonical_name": "Creatinine",
       "category": "Kidney",
-      "aliases": ["creatinine", "serum creatinine", "s creatinine"],
+      "aliases": [
+        "creatinine",
+        "serum creatinine",
+        "s creatinine"
+      ],
       "canonical_unit": "mg/dL",
-      "unit_aliases": ["mg/dL", "mg/dl"],
+      "unit_aliases": [
+        {
+          "text": "mg/dL",
+          "factor": 1.0
+        },
+        {
+          "text": "mg/dl",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 0.1,
       "plausible_max": 35.0
     },
@@ -275,9 +1203,22 @@
       "test_id": "UREA",
       "canonical_name": "Urea",
       "category": "Kidney",
-      "aliases": ["urea", "blood urea", "serum urea"],
+      "aliases": [
+        "urea",
+        "blood urea",
+        "serum urea"
+      ],
       "canonical_unit": "mg/dL",
-      "unit_aliases": ["mg/dL", "mg/dl"],
+      "unit_aliases": [
+        {
+          "text": "mg/dL",
+          "factor": 1.0
+        },
+        {
+          "text": "mg/dl",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 1.0,
       "plausible_max": 500.0
     },
@@ -285,9 +1226,22 @@
       "test_id": "BUN",
       "canonical_name": "Blood Urea Nitrogen",
       "category": "Kidney",
-      "aliases": ["bun", "blood urea nitrogen", "urea nitrogen"],
+      "aliases": [
+        "bun",
+        "blood urea nitrogen",
+        "urea nitrogen"
+      ],
       "canonical_unit": "mg/dL",
-      "unit_aliases": ["mg/dL", "mg/dl"],
+      "unit_aliases": [
+        {
+          "text": "mg/dL",
+          "factor": 1.0
+        },
+        {
+          "text": "mg/dl",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 1.0,
       "plausible_max": 250.0
     },
@@ -295,9 +1249,21 @@
       "test_id": "URIC_ACID",
       "canonical_name": "Uric Acid",
       "category": "Kidney",
-      "aliases": ["uric acid", "serum uric acid"],
+      "aliases": [
+        "uric acid",
+        "serum uric acid"
+      ],
       "canonical_unit": "mg/dL",
-      "unit_aliases": ["mg/dL", "mg/dl"],
+      "unit_aliases": [
+        {
+          "text": "mg/dL",
+          "factor": 1.0
+        },
+        {
+          "text": "mg/dl",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 0.5,
       "plausible_max": 30.0
     },
@@ -305,9 +1271,32 @@
       "test_id": "ALT_SGPT",
       "canonical_name": "ALT (SGPT)",
       "category": "Liver",
-      "aliases": ["alt", "sgpt", "sgpt alt", "alt sgpt", "alanine aminotransferase"],
+      "aliases": [
+        "alt",
+        "sgpt",
+        "sgpt alt",
+        "alt sgpt",
+        "alanine aminotransferase"
+      ],
       "canonical_unit": "U/L",
-      "unit_aliases": ["U/L", "IU/L", "u/l", "iu/l"],
+      "unit_aliases": [
+        {
+          "text": "U/L",
+          "factor": 1.0
+        },
+        {
+          "text": "IU/L",
+          "factor": 1.0
+        },
+        {
+          "text": "u/l",
+          "factor": 1.0
+        },
+        {
+          "text": "iu/l",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 1.0,
       "plausible_max": 10000.0
     },
@@ -315,9 +1304,32 @@
       "test_id": "AST_SGOT",
       "canonical_name": "AST (SGOT)",
       "category": "Liver",
-      "aliases": ["ast", "sgot", "sgot ast", "ast sgot", "aspartate aminotransferase"],
+      "aliases": [
+        "ast",
+        "sgot",
+        "sgot ast",
+        "ast sgot",
+        "aspartate aminotransferase"
+      ],
       "canonical_unit": "U/L",
-      "unit_aliases": ["U/L", "IU/L", "u/l", "iu/l"],
+      "unit_aliases": [
+        {
+          "text": "U/L",
+          "factor": 1.0
+        },
+        {
+          "text": "IU/L",
+          "factor": 1.0
+        },
+        {
+          "text": "u/l",
+          "factor": 1.0
+        },
+        {
+          "text": "iu/l",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 1.0,
       "plausible_max": 10000.0
     },
@@ -325,9 +1337,30 @@
       "test_id": "ALP",
       "canonical_name": "Alkaline Phosphatase",
       "category": "Liver",
-      "aliases": ["alp", "alkaline phosphatase", "alk phos"],
+      "aliases": [
+        "alp",
+        "alkaline phosphatase",
+        "alk phos"
+      ],
       "canonical_unit": "U/L",
-      "unit_aliases": ["U/L", "IU/L", "u/l", "iu/l"],
+      "unit_aliases": [
+        {
+          "text": "U/L",
+          "factor": 1.0
+        },
+        {
+          "text": "IU/L",
+          "factor": 1.0
+        },
+        {
+          "text": "u/l",
+          "factor": 1.0
+        },
+        {
+          "text": "iu/l",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 5.0,
       "plausible_max": 5000.0
     },
@@ -335,9 +1368,23 @@
       "test_id": "BILIRUBIN_TOTAL",
       "canonical_name": "Total Bilirubin",
       "category": "Liver",
-      "aliases": ["total bilirubin", "bilirubin total", "t bil", "serum bilirubin total"],
+      "aliases": [
+        "total bilirubin",
+        "bilirubin total",
+        "t bil",
+        "serum bilirubin total"
+      ],
       "canonical_unit": "mg/dL",
-      "unit_aliases": ["mg/dL", "mg/dl"],
+      "unit_aliases": [
+        {
+          "text": "mg/dL",
+          "factor": 1.0
+        },
+        {
+          "text": "mg/dl",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 0.05,
       "plausible_max": 60.0
     },
@@ -345,9 +1392,25 @@
       "test_id": "ALBUMIN",
       "canonical_name": "Albumin",
       "category": "Liver",
-      "aliases": ["albumin", "serum albumin"],
+      "aliases": [
+        "albumin",
+        "serum albumin"
+      ],
       "canonical_unit": "g/dL",
-      "unit_aliases": ["g/dL", "gm/dL", "g/dl"],
+      "unit_aliases": [
+        {
+          "text": "g/dL",
+          "factor": 1.0
+        },
+        {
+          "text": "gm/dL",
+          "factor": 1.0
+        },
+        {
+          "text": "g/dl",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 0.5,
       "plausible_max": 10.0
     },
@@ -355,9 +1418,34 @@
       "test_id": "TSH",
       "canonical_name": "TSH",
       "category": "Thyroid",
-      "aliases": ["tsh", "thyroid stimulating hormone", "tsh ultrasensitive"],
+      "aliases": [
+        "tsh",
+        "thyroid stimulating hormone",
+        "tsh ultrasensitive"
+      ],
       "canonical_unit": "mIU/L",
-      "unit_aliases": ["mIU/L", "uIU/mL", "µIU/mL", "μIU/mL", "mIU/mL"],
+      "unit_aliases": [
+        {
+          "text": "mIU/L",
+          "factor": 1.0
+        },
+        {
+          "text": "uIU/mL",
+          "factor": 1.0
+        },
+        {
+          "text": "µIU/mL",
+          "factor": 1.0
+        },
+        {
+          "text": "μIU/mL",
+          "factor": 1.0
+        },
+        {
+          "text": "mIU/mL",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 0.001,
       "plausible_max": 500.0
     },
@@ -365,9 +1453,22 @@
       "test_id": "T3",
       "canonical_name": "Total T3",
       "category": "Thyroid",
-      "aliases": ["t3", "total t3", "triiodothyronine"],
+      "aliases": [
+        "t3",
+        "total t3",
+        "triiodothyronine"
+      ],
       "canonical_unit": "ng/dL",
-      "unit_aliases": ["ng/dL", "ng/dl"],
+      "unit_aliases": [
+        {
+          "text": "ng/dL",
+          "factor": 1.0
+        },
+        {
+          "text": "ng/dl",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 5.0,
       "plausible_max": 1500.0
     },
@@ -375,9 +1476,30 @@
       "test_id": "T4",
       "canonical_name": "Total T4",
       "category": "Thyroid",
-      "aliases": ["t4", "total t4", "thyroxine"],
+      "aliases": [
+        "t4",
+        "total t4",
+        "thyroxine"
+      ],
       "canonical_unit": "ug/dL",
-      "unit_aliases": ["ug/dL", "µg/dL", "μg/dL", "ug/dl"],
+      "unit_aliases": [
+        {
+          "text": "ug/dL",
+          "factor": 1.0
+        },
+        {
+          "text": "µg/dL",
+          "factor": 1.0
+        },
+        {
+          "text": "μg/dL",
+          "factor": 1.0
+        },
+        {
+          "text": "ug/dl",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 0.2,
       "plausible_max": 50.0
     },
@@ -385,9 +1507,23 @@
       "test_id": "VITAMIN_B12",
       "canonical_name": "Vitamin B12",
       "category": "Vitamins and Iron",
-      "aliases": ["vitamin b12", "vit b12", "b12", "cyanocobalamin"],
+      "aliases": [
+        "vitamin b12",
+        "vit b12",
+        "b12",
+        "cyanocobalamin"
+      ],
       "canonical_unit": "pg/mL",
-      "unit_aliases": ["pg/mL", "pg/ml"],
+      "unit_aliases": [
+        {
+          "text": "pg/mL",
+          "factor": 1.0
+        },
+        {
+          "text": "pg/ml",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 20.0,
       "plausible_max": 10000.0
     },
@@ -395,9 +1531,24 @@
       "test_id": "VITAMIN_D_25OH",
       "canonical_name": "Vitamin D (25-OH)",
       "category": "Vitamins and Iron",
-      "aliases": ["vitamin d", "vitamin d 25 oh", "25 oh vitamin d", "25 hydroxy vitamin d", "vit d"],
+      "aliases": [
+        "vitamin d",
+        "vitamin d 25 oh",
+        "25 oh vitamin d",
+        "25 hydroxy vitamin d",
+        "vit d"
+      ],
       "canonical_unit": "ng/mL",
-      "unit_aliases": ["ng/mL", "ng/ml"],
+      "unit_aliases": [
+        {
+          "text": "ng/mL",
+          "factor": 1.0
+        },
+        {
+          "text": "ng/ml",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 1.0,
       "plausible_max": 500.0
     },
@@ -405,9 +1556,29 @@
       "test_id": "SERUM_IRON",
       "canonical_name": "Serum Iron",
       "category": "Vitamins and Iron",
-      "aliases": ["iron", "serum iron"],
+      "aliases": [
+        "iron",
+        "serum iron"
+      ],
       "canonical_unit": "ug/dL",
-      "unit_aliases": ["ug/dL", "µg/dL", "μg/dL", "ug/dl"],
+      "unit_aliases": [
+        {
+          "text": "ug/dL",
+          "factor": 1.0
+        },
+        {
+          "text": "µg/dL",
+          "factor": 1.0
+        },
+        {
+          "text": "μg/dL",
+          "factor": 1.0
+        },
+        {
+          "text": "ug/dl",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 1.0,
       "plausible_max": 1000.0
     },
@@ -415,9 +1586,29 @@
       "test_id": "FERRITIN",
       "canonical_name": "Ferritin",
       "category": "Vitamins and Iron",
-      "aliases": ["ferritin", "serum ferritin"],
+      "aliases": [
+        "ferritin",
+        "serum ferritin"
+      ],
       "canonical_unit": "ng/mL",
-      "unit_aliases": ["ng/mL", "ng/ml", "ug/L", "µg/L"],
+      "unit_aliases": [
+        {
+          "text": "ng/mL",
+          "factor": 1.0
+        },
+        {
+          "text": "ng/ml",
+          "factor": 1.0
+        },
+        {
+          "text": "ug/L",
+          "factor": 1.0
+        },
+        {
+          "text": "µg/L",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 0.5,
       "plausible_max": 20000.0
     },
@@ -425,9 +1616,31 @@
       "test_id": "SODIUM",
       "canonical_name": "Sodium",
       "category": "Electrolytes",
-      "aliases": ["sodium", "serum sodium", "na", "na+"],
+      "aliases": [
+        "sodium",
+        "serum sodium",
+        "na",
+        "na+"
+      ],
       "canonical_unit": "mmol/L",
-      "unit_aliases": ["mmol/L", "mEq/L", "meq/l", "mmol/l"],
+      "unit_aliases": [
+        {
+          "text": "mmol/L",
+          "factor": 1.0
+        },
+        {
+          "text": "mEq/L",
+          "factor": 1.0
+        },
+        {
+          "text": "meq/l",
+          "factor": 1.0
+        },
+        {
+          "text": "mmol/l",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 80.0,
       "plausible_max": 200.0
     },
@@ -435,9 +1648,31 @@
       "test_id": "POTASSIUM",
       "canonical_name": "Potassium",
       "category": "Electrolytes",
-      "aliases": ["potassium", "serum potassium", "k", "k+"],
+      "aliases": [
+        "potassium",
+        "serum potassium",
+        "k",
+        "k+"
+      ],
       "canonical_unit": "mmol/L",
-      "unit_aliases": ["mmol/L", "mEq/L", "meq/l", "mmol/l"],
+      "unit_aliases": [
+        {
+          "text": "mmol/L",
+          "factor": 1.0
+        },
+        {
+          "text": "mEq/L",
+          "factor": 1.0
+        },
+        {
+          "text": "meq/l",
+          "factor": 1.0
+        },
+        {
+          "text": "mmol/l",
+          "factor": 1.0
+        }
+      ],
       "plausible_min": 1.0,
       "plausible_max": 15.0
     }

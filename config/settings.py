@@ -6,6 +6,8 @@ DEFAULT_MODEL_NAME = "groq/openai/gpt-oss-20b"
 DEFAULT_FALLBACK_MODEL_NAME = "groq/llama-3.3-70b-versatile"
 DEFAULT_MAX_PDF_SIZE_MB = 20
 DEFAULT_MIN_READABLE_CHARACTERS = 50
+DEFAULT_DATABASE_PATH = "data/labbuddy.db"
+DEFAULT_USER_ID = "default_user"
 
 
 class Settings(BaseSettings):
@@ -19,6 +21,8 @@ class Settings(BaseSettings):
     max_pdf_size_mb: int = DEFAULT_MAX_PDF_SIZE_MB
     min_readable_characters: int = DEFAULT_MIN_READABLE_CHARACTERS
     date_day_first: bool = True
+    database_path: str = DEFAULT_DATABASE_PATH
+    default_user_id: str = DEFAULT_USER_ID
 
 
 def get_settings() -> Settings:

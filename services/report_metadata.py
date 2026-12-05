@@ -3,7 +3,7 @@
 import datetime
 import re
 
-from services.schemas import LabeledDate
+from services.schemas import LabeledDate, ReportMetadata
 
 DATE_LABEL_PRIORITY = (
     "sample collection date",
@@ -108,3 +108,10 @@ def find_lab_name(page_texts: list[str]) -> str | None:
         if keyword_pattern.search(line):
             return line
     return None
+
+
+def get_trusted_report_date(metadata: ReportMetadata) -> datetime.date | None:
+    """Return report_date only when it exists and is unambiguous."""
+    if metadata.report_date is None or metadata.report_date.is_ambiguous:
+        return None
+    return metadata.report_date.value

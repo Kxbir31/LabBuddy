@@ -10,6 +10,23 @@ DEFAULT_CATALOG_PATH = (
     Path(__file__).resolve().parent.parent / "config" / "test_catalog.json"
 )
 NON_ALNUM_PATTERN = re.compile(r"[^a-z0-9]+")
+SUPERSCRIPT_MAP = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789")
+SUPERSCRIPT_RUN_PATTERN = re.compile(r"[⁰¹²³⁴⁵⁶⁷⁸⁹]+")
+TEN_STAR_PATTERN = re.compile(r"10\*(\d)")
+
+
+class UnitAlias(BaseModel):
+    """A recognized unit spelling paired with its exact scale factor."""
+
+    text: str
+    factor: float = 1.0
+
+
+class UnitMatch(BaseModel):
+    """Result of matching a printed unit to a catalog entry."""
+
+    canonical_unit: str
+    factor: float
 
 
 class CatalogEntry(BaseModel):
@@ -20,7 +37,7 @@ class CatalogEntry(BaseModel):
     category: str
     aliases: list[str]
     canonical_unit: str
-    unit_aliases: list[str]
+    unit_aliases: list[UnitAlias]
     plausible_min: float
     plausible_max: float
 
@@ -56,23 +73,35 @@ def normalize_test_name(name: str) -> str:
     return " ".join(spaced.split())
 
 
+def _replace_superscripts(text: str) -> str:
+    """Convert runs of superscript digits into caret-prefixed ASCII digits."""
+    return SUPERSCRIPT_RUN_PATTERN.sub(
+        lambda m: "^" + m.group(0).translate(SUPERSCRIPT_MAP),
+        text,
+    )
+
+
 def normalize_unit_key(unit: str) -> str:
     """Normalize a unit string for spelling comparison only."""
     cleaned = unit.strip().lower()
     cleaned = cleaned.replace(" ", "").replace(".", "")
     cleaned = cleaned.replace("µ", "u").replace("μ", "u")
     cleaned = cleaned.replace("×", "x").replace("**", "^")
+    cleaned = _replace_superscripts(cleaned)
+    cleaned = TEN_STAR_PATTERN.sub(r"10^\1", cleaned)
+    if cleaned.startswith("x10"):
+        cleaned = cleaned[1:]
     return cleaned
 
 
-def match_unit(unit_text: str, entry: CatalogEntry) -> str | None:
-    """Return canonical_unit if unit_text matches any alias, else None."""
+def match_unit(unit_text: str, entry: CatalogEntry) -> UnitMatch | None:
+    """Return UnitMatch if unit_text matches any alias, else None."""
     target_key = normalize_unit_key(unit_text)
     if not target_key:
         return None
     for alias in entry.unit_aliases:
-        if normalize_unit_key(alias) == target_key:
-            return entry.canonical_unit
+        if normalize_unit_key(alias.text) == target_key:
+            return UnitMatch(canonical_unit=entry.canonical_unit, factor=alias.factor)
     return None
 
 

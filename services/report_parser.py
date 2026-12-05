@@ -2,6 +2,7 @@
 
 import logging
 
+from services.coverage_check import find_possibly_missed_tests
 from services.result_schemas import (
     REASON_CONFLICTING_DUPLICATE,
     ParseOutcome,
@@ -104,4 +105,11 @@ def parse_report(
         build_parsed_result(candidate, active_catalog) for candidate in all_candidates
     ]
     resolved_results = _resolve_duplicates(parsed_results)
-    return ParseOutcome(results=resolved_results, unparsed_rows=all_unparsed)
+    missed_hints = find_possibly_missed_tests(
+        ingested.page_texts, resolved_results, active_catalog
+    )
+    return ParseOutcome(
+        results=resolved_results,
+        unparsed_rows=all_unparsed,
+        possibly_missed_tests=missed_hints,
+    )

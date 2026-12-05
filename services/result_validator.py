@@ -18,7 +18,12 @@ from services.result_schemas import (
     RawResultCandidate,
     ResultStatus,
 )
-from services.test_catalog import CatalogEntry, find_catalog_matches, match_unit
+from services.test_catalog import (
+    CatalogEntry,
+    UnitMatch,
+    find_catalog_matches,
+    match_unit,
+)
 from services.value_parser import ValueParseResult, parse_result_value
 
 USABLE_RANGE_TYPES = frozenset(
@@ -36,12 +41,12 @@ def _check_catalog_match(matches: list[CatalogEntry]) -> str | None:
 
 
 def _check_unit(
-    unit_text: str, entry: CatalogEntry | None, unit_normalized: str | None
+    unit_text: str, entry: CatalogEntry | None, unit_match: UnitMatch | None
 ) -> str | None:
     """Return a reason code if the unit is missing or unrecognized for the test."""
     if not unit_text.strip():
         return REASON_MISSING_UNIT
-    if entry is not None and unit_normalized is None:
+    if entry is not None and unit_match is None:
         return REASON_UNIT_NOT_RECOGNIZED
     return None
 
@@ -56,12 +61,12 @@ def _check_range(parsed_range: ParsedRange) -> str | None:
 
 
 def _check_plausibility(
-    number: float | None, entry: CatalogEntry | None
+    value_canonical: float | None, entry: CatalogEntry | None
 ) -> str | None:
-    """Return a reason code if the number falls outside sanity bounds."""
-    if number is None or entry is None:
+    """Return a reason code if the canonical number falls outside sanity bounds."""
+    if value_canonical is None or entry is None:
         return None
-    if number < entry.plausible_min or number > entry.plausible_max:
+    if value_canonical < entry.plausible_min or value_canonical > entry.plausible_max:
         return REASON_IMPLAUSIBLE_VALUE
     return None
 
@@ -80,12 +85,29 @@ def _check_flag_agreement(
     return None
 
 
+def _scale_optional(number: float | None, unit_match: UnitMatch | None) -> float | None:
+    """Multiply a parsed number by the matched unit factor, or return None."""
+    if number is None or unit_match is None:
+        return None
+    return round(number * unit_match.factor, 10)
+
+
+def _compute_status(
+    value: float | None, parsed_range: ParsedRange
+) -> ResultStatus:
+    """Classify printed value against printed range when both are usable."""
+    if value is not None and parsed_range.range_type in USABLE_RANGE_TYPES:
+        return classify_value(value, parsed_range)
+    return ResultStatus.UNKNOWN
+
+
 def _collect_reasons(
     candidate: RawResultCandidate,
     value_result: ValueParseResult,
     matches: list[CatalogEntry],
     entry: CatalogEntry | None,
-    unit_normalized: str | None,
+    unit_match: UnitMatch | None,
+    value_canonical: float | None,
     parsed_range: ParsedRange,
     status: ResultStatus,
 ) -> list[str]:
@@ -93,9 +115,9 @@ def _collect_reasons(
     checks = [
         _check_catalog_match(matches),
         value_result.reason,
-        _check_unit(candidate.unit_text, entry, unit_normalized),
+        _check_unit(candidate.unit_text, entry, unit_match),
         _check_range(parsed_range),
-        _check_plausibility(value_result.number, entry),
+        _check_plausibility(value_canonical, entry),
         _check_flag_agreement(candidate.flag_text, status, parsed_range),
     ]
     return [reason for reason in checks if reason is not None]
@@ -109,25 +131,18 @@ def build_parsed_result(
     matches = find_catalog_matches(candidate.name_text, candidate.unit_text, catalog)
     matched_entry = matches[0] if len(matches) == 1 else None
     parsed_range = parse_reference_range(candidate.range_text)
-    unit_normalized = (
+    unit_match = (
         match_unit(candidate.unit_text, matched_entry) if matched_entry else None
     )
 
-    if value_result.number is not None and parsed_range.range_type in USABLE_RANGE_TYPES:
-        status = classify_value(value_result.number, parsed_range)
-    else:
-        status = ResultStatus.UNKNOWN
-
+    value_canonical = _scale_optional(value_result.number, unit_match)
+    ref_low_canonical = _scale_optional(parsed_range.low, unit_match)
+    ref_high_canonical = _scale_optional(parsed_range.high, unit_match)
+    status = _compute_status(value_result.number, parsed_range)
     reasons = _collect_reasons(
-        candidate=candidate,
-        value_result=value_result,
-        matches=matches,
-        entry=matched_entry,
-        unit_normalized=unit_normalized,
-        parsed_range=parsed_range,
-        status=status,
+        candidate, value_result, matches, matched_entry,
+        unit_match, value_canonical, parsed_range, status,
     )
-    parse_status = ParseStatus.VERIFIED if not reasons else ParseStatus.NEEDS_REVIEW
 
     return ParsedResult(
         original_name=candidate.name_text,
@@ -136,12 +151,15 @@ def build_parsed_result(
         value=value_result.number,
         value_text=candidate.value_text,
         unit=candidate.unit_text,
-        unit_normalized=unit_normalized,
+        unit_normalized=unit_match.canonical_unit if unit_match else None,
+        value_canonical=value_canonical,
         reference=parsed_range,
+        ref_low_canonical=ref_low_canonical,
+        ref_high_canonical=ref_high_canonical,
         status=status,
         lab_flag=candidate.flag_text,
         is_lab_critical=is_critical_flag(candidate.flag_text),
-        parse_status=parse_status,
+        parse_status=ParseStatus.VERIFIED if not reasons else ParseStatus.NEEDS_REVIEW,
         review_reasons=reasons,
         source=candidate.source,
     )

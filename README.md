@@ -14,6 +14,14 @@ pip install -r requirements-dev.txt
 cp .env.example .env
 ```
 
+## Project Layout
+
+- `config/` — runtime settings and `test_catalog.json`
+- `services/` — PDF extraction, metadata, deterministic parsing, validation, and classification
+- `database/` — SQLite connection, schema, Pydantic models, and `ReportRepository`
+- `spikes/` — ADK + Groq compatibility spike
+- `tests/` — synthetic PDF fixtures and pytest suite
+
 ## Test
 
 ```bash

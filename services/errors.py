@@ -15,3 +15,19 @@ class ScannedPdfError(ReportIngestionError):
 
 class UnreadablePdfError(ReportIngestionError):
     """Raised when a PDF is corrupted or password-protected."""
+
+
+class DuplicateReportError(ReportIngestionError):
+    """Raised when a report with the same (user_id, file_hash) already exists."""
+
+    def __init__(self, existing_report_id: int, existing_report_date: str) -> None:
+        self.existing_report_id = existing_report_id
+        self.existing_report_date = existing_report_date
+        super().__init__(
+            f"Duplicate report: already saved as report #{existing_report_id} "
+            f"with date {existing_report_date}."
+        )
+
+
+class ReportNotFoundError(ReportIngestionError):
+    """Raised when a requested report id does not exist in storage."""

@@ -12,7 +12,7 @@ TEXT_LINE_PATTERN = re.compile(
     (?P<value>(?:<=|>=|<|>|≤|≥)?\s*              # optional qualifier symbol
         [+-]?\d[\d,]*(?:\.\d+)?)(?=\s|$)         # standalone result number
     (?:\s+(?P<flag>HH|LL|High|Low|Critical|Panic|H|L)\b)?  # optional lab flag
-    (?:\s+(?P<unit>(?:10\^\d+|[A-Za-zµμ%])[^\s]*))?        # optional unit token
+    (?:\s+(?P<unit>(?:10[\^*⁰¹²³⁴⁵⁶⁷⁸⁹]|x10|/|%|µ|μ|[A-Za-z])[^\s]*))?  # optional unit
     (?:\s+(?P<range>.+?))?                       # remaining text as reference range
     \s*$
     """,
