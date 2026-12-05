@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field, field_validator
 from services.result_schemas import RangeType, ResultStatus
 
 
-class TestFinding(BaseModel):
+class ExplanationFinding(BaseModel):
     """Single narrative finding returned by the future explanation agent."""
 
     test_id: str
@@ -26,7 +26,7 @@ class TestFinding(BaseModel):
 class ExplanationResponse(BaseModel):
     """Schema-bound LLM response containing only test IDs and narratives."""
 
-    findings: list[TestFinding] = Field(default_factory=list)
+    findings: list[ExplanationFinding] = Field(default_factory=list)
 
 
 class ObservationContext(BaseModel):

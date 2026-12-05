@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from agents.explanation_context import build_explanation_context
-from agents.explanation_schemas import ExplanationResponse, TestFinding
+from agents.explanation_schemas import ExplanationFinding, ExplanationResponse
 from database.models import DateSource
 from database.repository import ReportRepository
 from memory.memory_service import rebuild_user_memory
@@ -79,16 +79,16 @@ def _result(
 def test_explanation_response_rejects_blank_narrative_and_test_id() -> None:
     """ExplanationResponse accepts valid findings and rejects empty narratives."""
     valid = ExplanationResponse(
-        findings=[TestFinding(test_id="CBC_HEMOGLOBIN", narrative="Within range.")]
+        findings=[ExplanationFinding(test_id="CBC_HEMOGLOBIN", narrative="Within range.")]
     )
     assert len(valid.findings) == 1
 
     with pytest.raises(ValidationError):
-        TestFinding(test_id="CBC_HEMOGLOBIN", narrative="")
+        ExplanationFinding(test_id="CBC_HEMOGLOBIN", narrative="")
     with pytest.raises(ValidationError):
-        TestFinding(test_id="CBC_HEMOGLOBIN", narrative="   ")
+        ExplanationFinding(test_id="CBC_HEMOGLOBIN", narrative="   ")
     with pytest.raises(ValidationError):
-        TestFinding(test_id=" ", narrative="Valid narrative.")
+        ExplanationFinding(test_id=" ", narrative="Valid narrative.")
 
 
 def test_build_explanation_context_preserves_ranges_order_and_precomputed_values(
