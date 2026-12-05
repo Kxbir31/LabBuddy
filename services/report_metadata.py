@@ -36,9 +36,24 @@ DATE_TOKEN_PATTERN = (
     r"|\d{1,2}\s+[A-Za-z]+\s+\d{4})"
 )
 
+AMBIGUOUS_NUMERIC_PATTERN = re.compile(
+    r"^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$"
+)
+
 DAY_FIRST_FORMATS = ("%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y")
 MONTH_FIRST_FORMATS = ("%m/%d/%Y", "%m-%d-%Y", "%m.%d.%Y")
 UNAMBIGUOUS_FORMATS = ("%Y-%m-%d", "%d %b %Y", "%d %B %Y")
+
+
+def is_ambiguous_numeric_date(text: str) -> bool:
+    """Return True when a numeric date has two distinct parts both <= 12."""
+    cleaned = " ".join(text.strip().split())
+    match = AMBIGUOUS_NUMERIC_PATTERN.match(cleaned)
+    if match is None:
+        return False
+    first = int(match.group(1))
+    second = int(match.group(2))
+    return 1 <= first <= 12 and 1 <= second <= 12 and first != second
 
 
 def parse_date_text(text: str, day_first: bool) -> datetime.date | None:
@@ -59,9 +74,14 @@ def _match_label_date(
     """Find a date immediately following a specific label in the text."""
     pattern = rf"\b{re.escape(label)}\b\s*:?\s*({DATE_TOKEN_PATTERN})"
     for match in re.finditer(pattern, full_text, flags=re.IGNORECASE):
-        parsed = parse_date_text(match.group(1), day_first=day_first)
+        matched_text = match.group(1)
+        parsed = parse_date_text(matched_text, day_first=day_first)
         if parsed is not None:
-            return LabeledDate(value=parsed, label=label)
+            return LabeledDate(
+                value=parsed,
+                label=label,
+                is_ambiguous=is_ambiguous_numeric_date(matched_text),
+            )
     return None
 
 

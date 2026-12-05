@@ -18,6 +18,7 @@ class LabeledDate(BaseModel):
 
     value: datetime.date
     label: str
+    is_ambiguous: bool = False
 
 
 class ReportMetadata(BaseModel):

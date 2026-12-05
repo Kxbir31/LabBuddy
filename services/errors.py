@@ -11,3 +11,7 @@ class NotAPdfError(ReportIngestionError):
 
 class ScannedPdfError(ReportIngestionError):
     """Raised when a PDF contains too little readable text and appears scanned."""
+
+
+class UnreadablePdfError(ReportIngestionError):
+    """Raised when a PDF is corrupted or password-protected."""
