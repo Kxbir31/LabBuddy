@@ -75,6 +75,7 @@ class HistoryPoint(BaseModel):
     report_date: datetime.date
     lab_name: str | None
     result_id: int
+    test_id: str | None = None
     original_name: str
     value: float | None
     value_canonical: float | None
@@ -90,3 +91,38 @@ class HistoryPoint(BaseModel):
     parse_status: ParseStatus
     lab_flag: str
     is_lab_critical: bool
+    is_excluded: bool = False
+
+
+class TransitionRecord(BaseModel):
+    """Derived transition between two consecutive comparable observations."""
+
+    report_id: int
+    previous_report_id: int
+    test_id: str
+    label: str
+    previous_status: ResultStatus
+    current_status: ResultStatus
+    previous_value_canonical: float | None
+    current_value_canonical: float | None
+    absolute_change: float | None
+    percent_change: float | None
+    range_differs: bool
+    created_at: datetime.datetime
+
+
+class TestProfile(BaseModel):
+    """Derived longitudinal summary profile for one (user_id, test_id)."""
+
+    user_id: str
+    test_id: str
+    times_seen: int
+    times_abnormal: int
+    baseline_value_canonical: float | None
+    current_status: ResultStatus
+    streak_length: int
+    first_abnormal_date: datetime.date | None
+    last_abnormal_date: datetime.date | None
+    last_report_id: int | None
+    watch_state: str
+    updated_at: datetime.datetime

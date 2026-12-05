@@ -7,7 +7,14 @@ from pathlib import Path
 from typing import Any
 
 from database.connection import open_connection
-from database.models import DateSource, HistoryPoint, StoredReport, StoredResult
+from database.models import (
+    DateSource,
+    HistoryPoint,
+    StoredReport,
+    StoredResult,
+    TestProfile,
+    TransitionRecord,
+)
 from database.schema import initialize_schema
 from services.errors import DuplicateReportError, ReportNotFoundError
 from services.result_schemas import (
@@ -40,8 +47,8 @@ INSERT INTO results (
 
 SELECT_HISTORY_SQL = """
 SELECT
-    rp.id AS report_id, rp.report_date, rp.lab_name,
-    rs.id AS result_id, rs.original_name, rs.value, rs.value_canonical,
+    rp.id AS report_id, rp.report_date, rp.lab_name, rp.is_excluded,
+    rs.id AS result_id, rs.test_id, rs.original_name, rs.value, rs.value_canonical,
     rs.unit, rs.unit_normalized, rs.ref_original_text, rs.ref_type,
     rs.ref_low_canonical, rs.ref_high_canonical,
     rs.ref_low_inclusive, rs.ref_high_inclusive,
@@ -51,7 +58,23 @@ JOIN reports rp ON rp.id = rs.report_id
 WHERE rp.user_id = ? AND rs.test_id = ?
   AND (? = 1 OR rp.is_excluded = 0)
   AND (? = 0 OR rs.parse_status = 'VERIFIED')
-ORDER BY rp.report_date ASC, rp.id ASC;
+ORDER BY rp.report_date ASC, rp.id ASC, rs.source_page ASC, rs.source_position ASC;
+"""
+
+INSERT_PROFILE_SQL = """
+INSERT INTO test_profiles (
+    user_id, test_id, times_seen, times_abnormal, baseline_value_canonical,
+    current_status, streak_length, first_abnormal_date, last_abnormal_date,
+    last_report_id, watch_state, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+"""
+
+INSERT_TRANSITION_SQL = """
+INSERT INTO change_log (
+    report_id, previous_report_id, test_id, label, previous_status,
+    current_status, previous_value_canonical, current_value_canonical,
+    absolute_change, percent_change, range_differs, created_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 """
 
 
@@ -97,9 +120,9 @@ def _row_to_history_point(row: sqlite3.Row) -> HistoryPoint:
         report_id=row["report_id"],
         report_date=datetime.date.fromisoformat(row["report_date"]),
         lab_name=row["lab_name"], result_id=row["result_id"],
-        original_name=row["original_name"], value=row["value"],
-        value_canonical=row["value_canonical"], unit=row["unit"],
-        unit_normalized=row["unit_normalized"],
+        test_id=row["test_id"], original_name=row["original_name"],
+        value=row["value"], value_canonical=row["value_canonical"],
+        unit=row["unit"], unit_normalized=row["unit_normalized"],
         ref_original_text=row["ref_original_text"], ref_type=RangeType(row["ref_type"]),
         ref_low_canonical=row["ref_low_canonical"],
         ref_high_canonical=row["ref_high_canonical"],
@@ -107,6 +130,42 @@ def _row_to_history_point(row: sqlite3.Row) -> HistoryPoint:
         ref_high_inclusive=bool(row["ref_high_inclusive"]),
         status=ResultStatus(row["status"]), parse_status=ParseStatus(row["parse_status"]),
         lab_flag=row["lab_flag"], is_lab_critical=bool(row["is_lab_critical"]),
+        is_excluded=bool(row["is_excluded"]),
+    )
+
+
+def _row_to_profile(row: sqlite3.Row) -> TestProfile:
+    """Map a SQLite row from test_profiles to TestProfile."""
+    first_abn = row["first_abnormal_date"]
+    last_abn = row["last_abnormal_date"]
+    return TestProfile(
+        user_id=row["user_id"], test_id=row["test_id"],
+        times_seen=row["times_seen"], times_abnormal=row["times_abnormal"],
+        baseline_value_canonical=row["baseline_value_canonical"],
+        current_status=ResultStatus(row["current_status"]),
+        streak_length=row["streak_length"],
+        first_abnormal_date=datetime.date.fromisoformat(first_abn) if first_abn else None,
+        last_abnormal_date=datetime.date.fromisoformat(last_abn) if last_abn else None,
+        last_report_id=row["last_report_id"],
+        watch_state=row["watch_state"],
+        updated_at=datetime.datetime.fromisoformat(row["updated_at"]),
+    )
+
+
+def _row_to_transition(row: sqlite3.Row) -> TransitionRecord:
+    """Map a SQLite row from change_log to TransitionRecord."""
+    return TransitionRecord(
+        report_id=row["report_id"],
+        previous_report_id=row["previous_report_id"],
+        test_id=row["test_id"], label=row["label"],
+        previous_status=ResultStatus(row["previous_status"]),
+        current_status=ResultStatus(row["current_status"]),
+        previous_value_canonical=row["previous_value_canonical"],
+        current_value_canonical=row["current_value_canonical"],
+        absolute_change=row["absolute_change"],
+        percent_change=row["percent_change"],
+        range_differs=bool(row["range_differs"]),
+        created_at=datetime.datetime.fromisoformat(row["created_at"]),
     )
 
 
@@ -128,6 +187,39 @@ def _result_to_row(report_id: int, result: ParsedResult) -> tuple[Any, ...]:
 def _insert_result_row(connection: sqlite3.Connection, row_params: tuple[Any, ...]) -> None:
     """Execute INSERT_RESULT_SQL for a single result row."""
     connection.execute(INSERT_RESULT_SQL, row_params)
+
+
+def _insert_profile_row(connection: sqlite3.Connection, profile: TestProfile) -> None:
+    """Execute INSERT_PROFILE_SQL for a single TestProfile."""
+    connection.execute(
+        INSERT_PROFILE_SQL,
+        (
+            profile.user_id, profile.test_id, profile.times_seen,
+            profile.times_abnormal, profile.baseline_value_canonical,
+            profile.current_status.value, profile.streak_length,
+            profile.first_abnormal_date.isoformat() if profile.first_abnormal_date else None,
+            profile.last_abnormal_date.isoformat() if profile.last_abnormal_date else None,
+            profile.last_report_id, profile.watch_state,
+            profile.updated_at.isoformat(),
+        ),
+    )
+
+
+def _insert_transition_row(
+    connection: sqlite3.Connection, transition: TransitionRecord
+) -> None:
+    """Execute INSERT_TRANSITION_SQL for a single TransitionRecord."""
+    connection.execute(
+        INSERT_TRANSITION_SQL,
+        (
+            transition.report_id, transition.previous_report_id,
+            transition.test_id, transition.label,
+            transition.previous_status.value, transition.current_status.value,
+            transition.previous_value_canonical, transition.current_value_canonical,
+            transition.absolute_change, transition.percent_change,
+            int(transition.range_differs), transition.created_at.isoformat(),
+        ),
+    )
 
 
 class ReportRepository:
@@ -287,5 +379,90 @@ class ReportRepository:
                 connection.execute(
                     "DELETE FROM test_profiles WHERE user_id = ?;", (user_id,)
                 )
+        finally:
+            connection.close()
+
+    def get_user_test_ids(self, user_id: str) -> list[str]:
+        """Return distinct non-null test_ids from non-excluded verified results."""
+        connection = open_connection(self.db_path)
+        try:
+            rows = connection.execute(
+                "SELECT DISTINCT rs.test_id FROM results rs "
+                "JOIN reports rp ON rp.id = rs.report_id "
+                "WHERE rp.user_id = ? AND rp.is_excluded = 0 "
+                "AND rs.test_id IS NOT NULL AND rs.parse_status = 'VERIFIED' "
+                "ORDER BY rs.test_id ASC;",
+                (user_id,),
+            ).fetchall()
+            return [row["test_id"] for row in rows]
+        finally:
+            connection.close()
+
+    def get_user_test_history(self, user_id: str, test_id: str) -> list[HistoryPoint]:
+        """Return verified, non-excluded chronological history for one test."""
+        return self.get_test_history(
+            user_id, test_id, include_excluded=False, verified_only=True
+        )
+
+    def replace_derived_memory(
+        self,
+        user_id: str,
+        profiles: list[TestProfile],
+        transitions: list[TransitionRecord],
+    ) -> None:
+        """Atomically replace all derived profiles and transitions for a user."""
+        connection = open_connection(self.db_path)
+        try:
+            with connection:
+                connection.execute(
+                    "DELETE FROM test_profiles WHERE user_id = ?;", (user_id,)
+                )
+                connection.execute(
+                    "DELETE FROM change_log "
+                    "WHERE report_id IN (SELECT id FROM reports WHERE user_id = ?) "
+                    "OR previous_report_id IN (SELECT id FROM reports WHERE user_id = ?);",
+                    (user_id, user_id),
+                )
+                for profile in profiles:
+                    _insert_profile_row(connection, profile)
+                for transition in transitions:
+                    _insert_transition_row(connection, transition)
+        finally:
+            connection.close()
+
+    def get_test_profile(self, user_id: str, test_id: str) -> TestProfile | None:
+        """Return the stored TestProfile for (user_id, test_id), or None."""
+        connection = open_connection(self.db_path)
+        try:
+            row = connection.execute(
+                "SELECT * FROM test_profiles WHERE user_id = ? AND test_id = ?;",
+                (user_id, test_id),
+            ).fetchone()
+            return _row_to_profile(row) if row is not None else None
+        finally:
+            connection.close()
+
+    def get_change_log(
+        self, user_id: str, test_id: str | None = None
+    ) -> list[TransitionRecord]:
+        """Return chronological transition records for a user, optionally by test_id."""
+        connection = open_connection(self.db_path)
+        try:
+            base_sql = (
+                "SELECT cl.* FROM change_log cl "
+                "JOIN reports rp ON rp.id = cl.report_id "
+                "WHERE rp.user_id = ? "
+            )
+            if test_id is not None:
+                rows = connection.execute(
+                    base_sql + "AND cl.test_id = ? ORDER BY rp.report_date ASC, rp.id ASC, cl.id ASC;",
+                    (user_id, test_id),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    base_sql + "ORDER BY rp.report_date ASC, rp.id ASC, cl.id ASC;",
+                    (user_id,),
+                ).fetchall()
+            return [_row_to_transition(row) for row in rows]
         finally:
             connection.close()
