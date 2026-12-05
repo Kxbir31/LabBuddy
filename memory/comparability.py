@@ -12,7 +12,12 @@ BOUND_TOLERANCE = 1e-9
 
 
 def _is_eligible_point(point: HistoryPoint) -> bool:
-    """Return True if a single observation is verified, non-excluded, and usable."""
+    """Return True if a single observation is verified, non-excluded, and usable.
+
+    Invariant: Phase 3 sets `unit_normalized` to the catalog entry's
+    `canonical_unit` only when the printed unit matches a known alias, and
+    leaves it `None` otherwise.
+    """
     if point.is_excluded:
         return False
     if point.parse_status != ParseStatus.VERIFIED:

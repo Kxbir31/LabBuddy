@@ -126,19 +126,35 @@ def test_rebuild_ignores_unverified_unmapped_and_excluded_or_deleted(tmp_path: P
 def test_rebuild_is_atomic_and_isolated_by_user(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Failed persistence rolls back without wiping old derived memory or other users."""
+    """Failed profile or transition insert rolls back without affecting old memory or other users."""
     repo = ReportRepository(tmp_path / "atomic.db")
     repo.save_report("u1", _ingested("h1"), ParseOutcome(results=[_result(value=14.0)], unparsed_rows=[]), datetime.date(2026, 1, 1), DateSource.USER_CONFIRMED)
-    repo.save_report("u2", _ingested("h2"), ParseOutcome(results=[_result(value=15.0)], unparsed_rows=[]), datetime.date(2026, 1, 1), DateSource.USER_CONFIRMED)
+    repo.save_report("u1", _ingested("h2"), ParseOutcome(results=[_result(value=15.0)], unparsed_rows=[]), datetime.date(2026, 2, 1), DateSource.USER_CONFIRMED)
+    repo.save_report("u2", _ingested("h3"), ParseOutcome(results=[_result(value=13.0)], unparsed_rows=[]), datetime.date(2026, 1, 1), DateSource.USER_CONFIRMED)
+    repo.save_report("u2", _ingested("h4"), ParseOutcome(results=[_result(value=16.0)], unparsed_rows=[]), datetime.date(2026, 2, 1), DateSource.USER_CONFIRMED)
     rebuild_user_memory(repo, "u1")
     rebuild_user_memory(repo, "u2")
 
-    def boom(connection: sqlite3.Connection, profile: object) -> None:
-        raise RuntimeError("simulated db failure")
+    def boom_profile(connection: sqlite3.Connection, profile: object) -> None:
+        raise RuntimeError("simulated profile failure")
 
-    monkeypatch.setattr(repo_module, "_insert_profile_row", boom)
-    with pytest.raises(RuntimeError, match="simulated"):
-        rebuild_user_memory(repo, "u1")
+    with monkeypatch.context() as mp:
+        mp.setattr(repo_module, "_insert_profile_row", boom_profile)
+        with pytest.raises(RuntimeError, match="simulated profile failure"):
+            rebuild_user_memory(repo, "u1")
 
     assert repo.get_test_profile("u1", "CBC_HEMOGLOBIN") is not None
+    assert len(repo.get_change_log("u1")) == 1
+
+    def boom_transition(connection: sqlite3.Connection, transition: object) -> None:
+        raise RuntimeError("simulated transition failure")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(repo_module, "_insert_transition_row", boom_transition)
+        with pytest.raises(RuntimeError, match="simulated transition failure"):
+            rebuild_user_memory(repo, "u1")
+
+    assert repo.get_test_profile("u1", "CBC_HEMOGLOBIN") is not None
+    assert len(repo.get_change_log("u1")) == 1
     assert repo.get_test_profile("u2", "CBC_HEMOGLOBIN") is not None
+    assert len(repo.get_change_log("u2")) == 1

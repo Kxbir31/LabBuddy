@@ -9,13 +9,23 @@ ABNORMAL_STATUSES = frozenset({ResultStatus.LOW, ResultStatus.HIGH})
 USABLE_STATUSES = frozenset({ResultStatus.LOW, ResultStatus.HIGH, ResultStatus.NORMAL})
 
 
-def _filter_usable_history(history: list[HistoryPoint]) -> list[HistoryPoint]:
-    """Keep only verified, non-excluded observations with a usable status."""
+def _filter_usable_history(
+    test_id: str, history: list[HistoryPoint]
+) -> list[HistoryPoint]:
+    """Keep only verified, non-excluded observations matching test_id with canonical data.
+
+    Observations missing `value_canonical` or `unit_normalized` are excluded
+    so `times_seen`, `times_abnormal`, `baseline_value_canonical`, and streaks
+    only reflect fully comparable measurements.
+    """
     return [
         point
         for point in history
-        if not point.is_excluded
+        if point.test_id == test_id
+        and not point.is_excluded
         and point.parse_status == ParseStatus.VERIFIED
+        and point.unit_normalized is not None
+        and point.value_canonical is not None
         and point.status in USABLE_STATUSES
     ]
 
@@ -42,19 +52,11 @@ def _determine_watch_state(latest: HistoryPoint, streak_length: int) -> str:
     return "abnormal"
 
 
-def _first_non_none_canonical(history: list[HistoryPoint]) -> float | None:
-    """Return the earliest non-None canonical value in chronological history."""
-    for point in history:
-        if point.value_canonical is not None:
-            return point.value_canonical
-    return None
-
-
 def build_test_profile(
     user_id: str, test_id: str, history: list[HistoryPoint]
 ) -> TestProfile:
-    """Build a TestProfile from verified chronological history."""
-    usable = _filter_usable_history(history)
+    """Build a TestProfile from verified chronological history for test_id."""
+    usable = _filter_usable_history(test_id, history)
     if not usable:
         raise ValueError(
             f"Cannot build test profile for {test_id}: history is empty."
@@ -69,7 +71,7 @@ def build_test_profile(
         test_id=test_id,
         times_seen=len(usable),
         times_abnormal=len(abnormal_points),
-        baseline_value_canonical=_first_non_none_canonical(usable),
+        baseline_value_canonical=usable[0].value_canonical,
         current_status=latest.status,
         streak_length=streak_length,
         first_abnormal_date=abnormal_points[0].report_date if abnormal_points else None,

@@ -105,12 +105,37 @@ def test_build_test_profile_streaks_and_resets() -> None:
 
 
 def test_build_test_profile_critical_flag_takes_precedence() -> None:
-    """Lab critical flag sets watch_state='lab_critical' regardless of streak."""
+    """Lab critical flag on the latest observation sets watch_state='lab_critical'."""
     profile = build_test_profile(
         "u1", "CBC_HEMOGLOBIN",
-        [_point(1, datetime.date(2026, 1, 1), ResultStatus.LOW, 5.0, is_critical=True)],
+        [
+            _point(1, datetime.date(2026, 1, 1), ResultStatus.NORMAL, 13.5),
+            _point(2, datetime.date(2026, 2, 1), ResultStatus.LOW, 11.0),
+            _point(3, datetime.date(2026, 3, 1), ResultStatus.LOW, 5.0, is_critical=True),
+        ],
     )
+    assert profile.streak_length == 2
     assert profile.watch_state == "lab_critical"
+
+
+def test_build_test_profile_filters_invalid_observations() -> None:
+    """Wrong test_id, missing canonical value/unit, NEEDS_REVIEW, and excluded rows are ignored."""
+    valid = _point(1, datetime.date(2026, 1, 1), ResultStatus.NORMAL, 14.0)
+    wrong_test = valid.model_copy(update={"test_id": "CBC_WBC"})
+    missing_val = valid.model_copy(update={"value_canonical": None, "status": ResultStatus.LOW})
+    missing_unit = valid.model_copy(update={"unit_normalized": None, "status": ResultStatus.LOW})
+    unverified = valid.model_copy(update={"parse_status": ParseStatus.NEEDS_REVIEW, "status": ResultStatus.HIGH})
+    excluded = valid.model_copy(update={"is_excluded": True, "status": ResultStatus.HIGH})
+
+    profile = build_test_profile(
+        "u1", "CBC_HEMOGLOBIN",
+        [valid, wrong_test, missing_val, missing_unit, unverified, excluded],
+    )
+    assert profile.times_seen == 1
+    assert profile.times_abnormal == 0
+    assert profile.baseline_value_canonical == 14.0
+    assert profile.streak_length == 0
+    assert profile.watch_state == "normal"
 
 
 def test_build_test_profile_empty_history_raises() -> None:

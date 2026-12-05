@@ -249,3 +249,19 @@ def test_delete_report_cascades_and_delete_all_user_data(tmp_path: Path) -> None
     repo.delete_all_user_data("u1")
     assert repo.list_reports("u1") == []
     assert [r.id for r in repo.list_reports("u2")] == [u2_r]
+
+
+def test_history_same_day_report_id_and_source_position_ordering(tmp_path: Path) -> None:
+    """Same-day reports order by report_id, and rows within a report by page then position."""
+    repo = ReportRepository(tmp_path / "order.db")
+    p2_pos2 = _make_result(value=15.0).model_copy(
+        update={"source": SourceInfo(page_number=2, position=2, method=ExtractionMethod.TABLE, raw_text="p2")}
+    )
+    p1_pos3 = _make_result(value=14.0).model_copy(
+        update={"source": SourceInfo(page_number=1, position=3, method=ExtractionMethod.TABLE, raw_text="p1")}
+    )
+    r1 = repo.save_report("u1", _make_ingested("d1"), ParseOutcome(results=[p2_pos2, p1_pos3], unparsed_rows=[]), datetime.date(2026, 5, 1), DateSource.USER_CONFIRMED)
+    r2 = repo.save_report("u1", _make_ingested("d2"), ParseOutcome(results=[_make_result(value=16.0)], unparsed_rows=[]), datetime.date(2026, 5, 1), DateSource.USER_CONFIRMED)
+
+    history = repo.get_user_test_history("u1", "CBC_HEMOGLOBIN")
+    assert [(h.report_id, h.value) for h in history] == [(r1, 14.0), (r1, 15.0), (r2, 16.0)]
