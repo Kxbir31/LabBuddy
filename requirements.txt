@@ -1,0 +1,6 @@
+google-adk==2.16.0
+litellm==1.112.2
+pdfplumber==0.11.11
+pydantic==2.14.4
+pydantic-settings==2.16.4
+python-dotenv==1.2.4
