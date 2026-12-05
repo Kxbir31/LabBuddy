@@ -7,9 +7,11 @@ import pytest
 from services.report_metadata import (
     find_lab_name,
     find_report_date,
+    get_trusted_report_date,
     is_ambiguous_numeric_date,
     parse_date_text,
 )
+from services.schemas import LabeledDate, ReportMetadata
 
 
 @pytest.mark.parametrize(
@@ -80,3 +82,19 @@ def test_find_report_date_sets_is_ambiguous_flag() -> None:
     clear = find_report_date(["Collection Date: 25/04/2026"], day_first=True)
     assert ambiguous is not None and ambiguous.is_ambiguous is True
     assert clear is not None and clear.is_ambiguous is False
+
+
+def test_get_trusted_report_date_policy() -> None:
+    """Trusted date returns date only when present and unambiguous."""
+    clear = ReportMetadata(
+        report_date=LabeledDate(value=datetime.date(2026, 4, 25), label="collection date", is_ambiguous=False),
+        lab_name=None, page_count=1,
+    )
+    ambiguous = ReportMetadata(
+        report_date=LabeledDate(value=datetime.date(2026, 4, 3), label="collection date", is_ambiguous=True),
+        lab_name=None, page_count=1,
+    )
+    missing = ReportMetadata(report_date=None, lab_name=None, page_count=1)
+    assert get_trusted_report_date(clear) == datetime.date(2026, 4, 25)
+    assert get_trusted_report_date(ambiguous) is None
+    assert get_trusted_report_date(missing) is None

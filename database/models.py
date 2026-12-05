@@ -1,0 +1,92 @@
+"""Pydantic models representing rows stored in SQLite."""
+
+import datetime
+from enum import StrEnum
+
+from pydantic import BaseModel
+
+from services.result_schemas import (
+    ExtractionMethod,
+    ParseStatus,
+    RangeType,
+    ResultStatus,
+)
+
+
+class DateSource(StrEnum):
+    """How a report's filing date was established."""
+
+    PARSED = "parsed"
+    USER_CONFIRMED = "user_confirmed"
+
+
+class StoredReport(BaseModel):
+    """Database record for an ingested PDF report."""
+
+    id: int
+    user_id: str
+    file_hash: str
+    file_name: str
+    report_date: datetime.date
+    date_source: DateSource
+    date_label: str | None
+    lab_name: str | None
+    page_count: int
+    uploaded_at: datetime.datetime
+    is_excluded: bool
+
+
+class StoredResult(BaseModel):
+    """Database record for one parsed lab result row."""
+
+    id: int
+    report_id: int
+    original_name: str
+    test_id: str | None
+    canonical_name: str | None
+    value: float | None
+    value_text: str
+    unit: str
+    unit_normalized: str | None
+    value_canonical: float | None
+    ref_original_text: str
+    ref_type: RangeType
+    ref_low: float | None
+    ref_high: float | None
+    ref_low_inclusive: bool
+    ref_high_inclusive: bool
+    ref_low_canonical: float | None
+    ref_high_canonical: float | None
+    status: ResultStatus
+    lab_flag: str
+    is_lab_critical: bool
+    parse_status: ParseStatus
+    review_reasons: list[str]
+    source_page: int
+    source_position: int
+    source_method: ExtractionMethod
+    source_raw_text: str
+
+
+class HistoryPoint(BaseModel):
+    """Single chronological observation of a test across reports."""
+
+    report_id: int
+    report_date: datetime.date
+    lab_name: str | None
+    result_id: int
+    original_name: str
+    value: float | None
+    value_canonical: float | None
+    unit: str
+    unit_normalized: str | None
+    ref_original_text: str
+    ref_type: RangeType
+    ref_low_canonical: float | None
+    ref_high_canonical: float | None
+    ref_low_inclusive: bool
+    ref_high_inclusive: bool
+    status: ResultStatus
+    parse_status: ParseStatus
+    lab_flag: str
+    is_lab_critical: bool

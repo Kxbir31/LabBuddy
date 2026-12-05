@@ -53,3 +53,25 @@ def test_parse_reference_range_all_forms(
     assert parsed.low == expected_low
     assert parsed.high == expected_high
     assert parsed.original_text == raw_text
+
+
+@pytest.mark.parametrize(
+    ("raw_text", "expected_low_incl", "expected_high_incl"),
+    [
+        ("<200", False, False),
+        ("<=200", False, True),
+        ("Up to 5", False, True),
+        ("Below 5", False, False),
+        (">40", False, False),
+        (">=40", True, False),
+    ],
+)
+def test_parse_reference_range_inclusive_flags(
+    raw_text: str, expected_low_incl: bool, expected_high_incl: bool
+) -> None:
+    """Strict vs inclusive operators set low_inclusive and high_inclusive."""
+    parsed = parse_reference_range(raw_text)
+    if parsed.range_type == RangeType.UPPER_ONLY:
+        assert parsed.high_inclusive is expected_high_incl
+    else:
+        assert parsed.low_inclusive is expected_low_incl

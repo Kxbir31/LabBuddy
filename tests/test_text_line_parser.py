@@ -33,3 +33,13 @@ def test_lines_to_candidates_sends_unmatched_digit_lines_to_unparsed() -> None:
     assert len(unparsed) == 1
     assert unparsed[0].position == 2
     assert unparsed[0].raw_text == "12345 Unparseable Line Format"
+
+
+def test_lines_to_candidates_parses_superscript_unit() -> None:
+    """Text-line parser preserves units starting with 10³/µL."""
+    text = "WBC Count              7.5        10\u00b3/\u00b5L   4.0 - 11.0\n"
+    candidates, unparsed = lines_to_candidates(text, page_number=1)
+    assert unparsed == []
+    assert len(candidates) == 1
+    assert candidates[0].unit_text == "10\u00b3/\u00b5L"
+    assert candidates[0].range_text == "4.0 - 11.0"

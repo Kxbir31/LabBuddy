@@ -15,20 +15,34 @@ def test_classify_value_two_sided_boundaries_are_normal() -> None:
     assert classify_value(16.1, ref) == ResultStatus.HIGH
 
 
-def test_classify_value_upper_only_never_low() -> None:
-    """UPPER_ONLY ranges classify <= high as NORMAL and > high as HIGH."""
-    ref = ParsedRange(high=200.0, range_type=RangeType.UPPER_ONLY, original_text="< 200")
-    assert classify_value(0.0, ref) == ResultStatus.NORMAL
-    assert classify_value(200.0, ref) == ResultStatus.NORMAL
-    assert classify_value(200.1, ref) == ResultStatus.HIGH
+def test_classify_value_upper_only_strict_and_inclusive() -> None:
+    """Strict UPPER_ONLY treats value == high as HIGH; inclusive treats it as NORMAL."""
+    strict_ref = ParsedRange(
+        high=200.0, high_inclusive=False, range_type=RangeType.UPPER_ONLY, original_text="< 200"
+    )
+    assert classify_value(199.9, strict_ref) == ResultStatus.NORMAL
+    assert classify_value(200.0, strict_ref) == ResultStatus.HIGH
+
+    incl_ref = ParsedRange(
+        high=200.0, high_inclusive=True, range_type=RangeType.UPPER_ONLY, original_text="<= 200"
+    )
+    assert classify_value(200.0, incl_ref) == ResultStatus.NORMAL
+    assert classify_value(200.1, incl_ref) == ResultStatus.HIGH
 
 
-def test_classify_value_lower_only_never_high() -> None:
-    """LOWER_ONLY ranges classify >= low as NORMAL and < low as LOW."""
-    ref = ParsedRange(low=40.0, range_type=RangeType.LOWER_ONLY, original_text="> 40")
-    assert classify_value(39.9, ref) == ResultStatus.LOW
-    assert classify_value(40.0, ref) == ResultStatus.NORMAL
-    assert classify_value(500.0, ref) == ResultStatus.NORMAL
+def test_classify_value_lower_only_strict_and_inclusive() -> None:
+    """Strict LOWER_ONLY treats value == low as LOW; inclusive treats it as NORMAL."""
+    strict_ref = ParsedRange(
+        low=40.0, low_inclusive=False, range_type=RangeType.LOWER_ONLY, original_text="> 40"
+    )
+    assert classify_value(40.0, strict_ref) == ResultStatus.LOW
+    assert classify_value(40.1, strict_ref) == ResultStatus.NORMAL
+
+    incl_ref = ParsedRange(
+        low=40.0, low_inclusive=True, range_type=RangeType.LOWER_ONLY, original_text=">= 40"
+    )
+    assert classify_value(40.0, incl_ref) == ResultStatus.NORMAL
+    assert classify_value(39.9, incl_ref) == ResultStatus.LOW
 
 
 def test_classify_value_missing_or_unparseable_gives_unknown() -> None:

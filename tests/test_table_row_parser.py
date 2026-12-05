@@ -46,3 +46,16 @@ def test_rows_to_candidates_sends_unmappable_data_row_to_unparsed() -> None:
     assert len(unparsed) == 1
     assert unparsed[0].position == 2
     assert unparsed[0].raw_text == "Hemoglobin | 14.2 | g/dL"
+
+
+def test_rows_to_candidates_inline_flag_and_separate_flag_cell() -> None:
+    """Inline flag splits when flag cell is empty, but separate flag cell wins."""
+    rows = [
+        RawTableRow(page_number=1, row_index=1, cells=["Test", "Result", "Flag", "Unit", "Range"]),
+        RawTableRow(page_number=1, row_index=2, cells=["Hb", "11.2 L", "", "g/dL", "13-17"]),
+        RawTableRow(page_number=1, row_index=3, cells=["Hb", "11.2 L", "H", "g/dL", "13-17"]),
+    ]
+    candidates, _ = rows_to_candidates(rows)
+    assert candidates[0].value_text == "11.2"
+    assert candidates[0].flag_text == "L"
+    assert candidates[1].flag_text == "H"

@@ -86,3 +86,32 @@ def test_critical_flag_is_detected() -> None:
     )
     assert result.is_lab_critical is True
     assert result.status == ResultStatus.LOW
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "unit", "ref_range", "expected_canonical", "expected_status"),
+    [
+        ("WBC", "7500", "cells/cumm", "4000 - 11000", 7.5, ParseStatus.VERIFIED),
+        ("Platelets", "2.5", "lakhs/cumm", "1.5 - 4.5", 250.0, ParseStatus.VERIFIED),
+        ("RBC", "4.8", "million/cumm", "4.5 - 5.9", 4.8, ParseStatus.VERIFIED),
+        ("WBC", "7.5", "10^3/uL", "4.0 - 11.0", 7.5, ParseStatus.VERIFIED),
+        ("WBC", "7500", "10^3/uL", "4.0 - 11.0", 7500.0, ParseStatus.NEEDS_REVIEW),
+        ("Hemoglobin", "14.2", "unknown_u", "13.0 - 17.0", None, ParseStatus.NEEDS_REVIEW),
+    ],
+)
+def test_canonical_unit_scaling_and_plausibility(
+    name: str,
+    value: str,
+    unit: str,
+    ref_range: str,
+    expected_canonical: float | None,
+    expected_status: ParseStatus,
+) -> None:
+    """Canonical scaling converts exact unit identities and drives plausibility."""
+    catalog = load_catalog()
+    result = build_parsed_result(
+        _make_candidate(name=name, value=value, unit=unit, ref_range=ref_range),
+        catalog,
+    )
+    assert result.value_canonical == expected_canonical
+    assert result.parse_status == expected_status

@@ -3,7 +3,7 @@
 import pytest
 
 from services.result_schemas import REASON_QUALIFIED_VALUE, REASON_VALUE_NOT_NUMERIC
-from services.value_parser import parse_result_value
+from services.value_parser import parse_result_value, split_value_and_flag
 
 
 @pytest.mark.parametrize(
@@ -30,3 +30,21 @@ def test_parse_result_value_cases(
     result = parse_result_value(raw_text)
     assert result.number == expected_number
     assert result.reason == expected_reason
+
+
+@pytest.mark.parametrize(
+    ("raw_text", "expected_value", "expected_flag"),
+    [
+        ("11.2 L", "11.2", "L"),
+        ("11.2 (L)", "11.2", "L"),
+        ("11.2L", "11.2", "L"),
+        ("H 11.2", "11.2", "H"),
+        ("11.2", "11.2", ""),
+        ("Negative", "Negative", ""),
+    ],
+)
+def test_split_value_and_flag(
+    raw_text: str, expected_value: str, expected_flag: str
+) -> None:
+    """Inline flags are extracted cleanly while other text stays unchanged."""
+    assert split_value_and_flag(raw_text) == (expected_value, expected_flag)
