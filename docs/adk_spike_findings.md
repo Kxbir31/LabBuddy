@@ -51,12 +51,15 @@ Alternatively, run the spike module directly after setting `GROQ_API_KEY` in `.e
 
 ## Verification Results
 
-1. **Plain text reply (`groq/openai/gpt-oss-20b`):** Not run live (`GROQ_API_KEY` not set in environment). Graph and `LlmAgent(model=LiteLlm(...))` construction verified locally.
-2. **Schema-bound (Pydantic `output_schema`) reply:** Not run live (`GROQ_API_KEY` not set in environment). `LlmAgent(..., output_schema=SpikeStructuredReply)` construction verified locally.
-3. **Tool / function call:** Not run live (`GROQ_API_KEY` not set in environment). `LlmAgent(..., tools=[lookup_unit])` construction verified locally.
-4. **State propagation across nodes:** **PASSED** locally using `InMemoryRunner(node=workflow)` with two `@node` functions (`seed_state` -> `verify_state`). Session state contained `spike_topic` written in the first node and read in the second node.
+All four checks were verified live against `groq/openai/gpt-oss-20b` (fallback `groq/llama-3.3-70b-versatile` was not needed):
+
+1. **Plain text reply (`groq/openai/gpt-oss-20b`):** **PASSED.** `LlmAgent` returned a plain text response (`"Hi!"`) stored under `ctx.state["agent_reply"]`.
+2. **Schema-bound (Pydantic `output_schema`) reply:** **PASSED.** `LlmAgent` with `output_schema=SpikeStructuredReply` returned a validated dict (`{"topic": "Hemoglobin", "summary": "..."}`) stored under `ctx.state["structured_reply"]`.
+3. **Tool / function call:** **PASSED.** `LlmAgent` with `tools=[lookup_unit]` invoked `lookup_unit("hemoglobin")` and incorporated `"g/dL"` into `ctx.state["agent_reply"]`.
+4. **State propagation across nodes:** **PASSED.** `seed_state` wrote `ctx.state["spike_topic"] = "hemoglobin"`, and `verify_state` (downstream of the `LlmAgent`) read both `ctx.state["spike_topic"]` and `ctx.state["agent_reply"]`.
 
 ## Problems and Workarounds
 
 - **Workflow is a `BaseNode`, not `BaseAgent`:** Passing `Workflow` positionally to `InMemoryRunner(workflow)` binds it to `agent=` and fails; pass `InMemoryRunner(node=workflow, app_name=...)` instead.
-- **No `GROQ_API_KEY` in environment:** Live Groq API checks (1–3) cannot execute until `GROQ_API_KEY` is provided in `.env` or environment variables. Live tests in `tests/test_adk_groq_integration.py` automatically skip when `GROQ_API_KEY` is unset.
+- **Python 3.13 instead of 3.11:** Python 3.11 is not installed on this machine, so `.venv` uses Python 3.13.12. All pinned packages install and run cleanly on 3.13.12.
+- **Keep normal `pytest` runs free of API quota:** `tests/test_adk_groq_integration.py` checks `os.environ.get("GROQ_API_KEY")` without calling `load_dotenv()`, so `pytest` skips live Groq tests even when `.env` is present.

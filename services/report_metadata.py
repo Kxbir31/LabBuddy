@@ -1,0 +1,90 @@
+"""Best-effort extraction of report date and lab name from PDF page text."""
+
+import datetime
+import re
+
+from services.schemas import LabeledDate
+
+DATE_LABEL_PRIORITY = (
+    "sample collection date",
+    "collection date",
+    "collected on",
+    "collected",
+    "report date",
+    "reported on",
+    "reported",
+    "registered on",
+)
+
+LAB_NAME_KEYWORDS = (
+    "lab",
+    "labs",
+    "laboratory",
+    "laboratories",
+    "diagnostic",
+    "diagnostics",
+    "pathology",
+    "hospital",
+    "clinic",
+)
+
+MAX_HEADER_LINES = 10
+
+DATE_TOKEN_PATTERN = (
+    r"(?:\d{4}-\d{2}-\d{2}"
+    r"|\d{1,2}[./-]\d{1,2}[./-]\d{4}"
+    r"|\d{1,2}\s+[A-Za-z]+\s+\d{4})"
+)
+
+DAY_FIRST_FORMATS = ("%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y")
+MONTH_FIRST_FORMATS = ("%m/%d/%Y", "%m-%d-%Y", "%m.%d.%Y")
+UNAMBIGUOUS_FORMATS = ("%Y-%m-%d", "%d %b %Y", "%d %B %Y")
+
+
+def parse_date_text(text: str, day_first: bool) -> datetime.date | None:
+    """Parse a date string in supported numeric or named-month formats."""
+    cleaned = " ".join(text.strip().split())
+    numeric_formats = DAY_FIRST_FORMATS if day_first else MONTH_FIRST_FORMATS
+    for date_format in (*numeric_formats, *UNAMBIGUOUS_FORMATS):
+        try:
+            return datetime.datetime.strptime(cleaned, date_format).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _match_label_date(
+    full_text: str, label: str, day_first: bool
+) -> LabeledDate | None:
+    """Find a date immediately following a specific label in the text."""
+    pattern = rf"\b{re.escape(label)}\b\s*:?\s*({DATE_TOKEN_PATTERN})"
+    for match in re.finditer(pattern, full_text, flags=re.IGNORECASE):
+        parsed = parse_date_text(match.group(1), day_first=day_first)
+        if parsed is not None:
+            return LabeledDate(value=parsed, label=label)
+    return None
+
+
+def find_report_date(page_texts: list[str], day_first: bool) -> LabeledDate | None:
+    """Return the highest-priority labeled date found across all pages."""
+    combined_text = "\n".join(page_texts)
+    for label in DATE_LABEL_PRIORITY:
+        labeled_date = _match_label_date(combined_text, label, day_first)
+        if labeled_date is not None:
+            return labeled_date
+    return None
+
+
+def find_lab_name(page_texts: list[str]) -> str | None:
+    """Return the first header line on page 1 containing a lab-related keyword."""
+    if not page_texts:
+        return None
+    non_empty_lines = [line.strip() for line in page_texts[0].splitlines() if line.strip()]
+    keyword_pattern = re.compile(
+        r"\b(?:" + "|".join(LAB_NAME_KEYWORDS) + r")\b",
+        flags=re.IGNORECASE,
+    )
+    for line in non_empty_lines[:MAX_HEADER_LINES]:
+        if keyword_pattern.search(line):
+            return line
+    return None
