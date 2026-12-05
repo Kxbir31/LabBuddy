@@ -111,8 +111,8 @@ STATUS_PATTERNS: tuple[tuple[re.Pattern[str], ResultStatus | None], ...] = (
 TREND_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\breturned\s+to\s+normal\b", re.I), "returned_to_normal"),
     (re.compile(r"\b(?:remained\s+elevated|remained\s+abnormal|persistently\s+(?:low|high|abnormal|elevated))\b", re.I), "remained_abnormal"),
-    (re.compile(r"\b(?:increased|rose|higher)\b", re.I), "increased"),
-    (re.compile(r"\b(?:decreased|dropped|lower)\b", re.I), "decreased"),
+    (re.compile(r"\b(?:increased|rose|higher(?!\s+(?:limit|bound|reference)))\b", re.I), "increased"),
+    (re.compile(r"\b(?:decreased|dropped|lower(?!\s+(?:limit|bound|reference)))\b", re.I), "decreased"),
     (re.compile(r"\bimproved\b", re.I), "improved"),
     (re.compile(r"\bworsened\b", re.I), "worsened"),
     (re.compile(r"\b(?:stable|unchanged)\b", re.I), "stable"),
