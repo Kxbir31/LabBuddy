@@ -1,0 +1,147 @@
+"""Stage 2 validation, catalog mapping, and review-reason collection."""
+
+from services.classifier import classify_value, flag_to_status, is_critical_flag
+from services.range_parser import parse_reference_range
+from services.result_schemas import (
+    REASON_AMBIGUOUS_TEST_NAME,
+    REASON_IMPLAUSIBLE_VALUE,
+    REASON_LAB_FLAG_DISAGREES,
+    REASON_MISSING_RANGE,
+    REASON_MISSING_UNIT,
+    REASON_UNIT_NOT_RECOGNIZED,
+    REASON_UNMAPPED_TEST_NAME,
+    REASON_UNPARSEABLE_RANGE,
+    ParseStatus,
+    ParsedRange,
+    ParsedResult,
+    RangeType,
+    RawResultCandidate,
+    ResultStatus,
+)
+from services.test_catalog import CatalogEntry, find_catalog_matches, match_unit
+from services.value_parser import ValueParseResult, parse_result_value
+
+USABLE_RANGE_TYPES = frozenset(
+    {RangeType.TWO_SIDED, RangeType.UPPER_ONLY, RangeType.LOWER_ONLY}
+)
+
+
+def _check_catalog_match(matches: list[CatalogEntry]) -> str | None:
+    """Return a reason code if the test name did not map uniquely."""
+    if not matches:
+        return REASON_UNMAPPED_TEST_NAME
+    if len(matches) > 1:
+        return REASON_AMBIGUOUS_TEST_NAME
+    return None
+
+
+def _check_unit(
+    unit_text: str, entry: CatalogEntry | None, unit_normalized: str | None
+) -> str | None:
+    """Return a reason code if the unit is missing or unrecognized for the test."""
+    if not unit_text.strip():
+        return REASON_MISSING_UNIT
+    if entry is not None and unit_normalized is None:
+        return REASON_UNIT_NOT_RECOGNIZED
+    return None
+
+
+def _check_range(parsed_range: ParsedRange) -> str | None:
+    """Return a reason code if the reference range is missing or unparseable."""
+    if parsed_range.range_type == RangeType.MISSING:
+        return REASON_MISSING_RANGE
+    if parsed_range.range_type == RangeType.UNPARSEABLE:
+        return REASON_UNPARSEABLE_RANGE
+    return None
+
+
+def _check_plausibility(
+    number: float | None, entry: CatalogEntry | None
+) -> str | None:
+    """Return a reason code if the number falls outside sanity bounds."""
+    if number is None or entry is None:
+        return None
+    if number < entry.plausible_min or number > entry.plausible_max:
+        return REASON_IMPLAUSIBLE_VALUE
+    return None
+
+
+def _check_flag_agreement(
+    flag_text: str, status: ResultStatus, parsed_range: ParsedRange
+) -> str | None:
+    """Return a reason code if a printed lab flag disagrees with computed status."""
+    if parsed_range.range_type not in USABLE_RANGE_TYPES:
+        return None
+    flag_status = flag_to_status(flag_text)
+    if flag_status is None or status == ResultStatus.UNKNOWN:
+        return None
+    if flag_status != status:
+        return REASON_LAB_FLAG_DISAGREES
+    return None
+
+
+def _collect_reasons(
+    candidate: RawResultCandidate,
+    value_result: ValueParseResult,
+    matches: list[CatalogEntry],
+    entry: CatalogEntry | None,
+    unit_normalized: str | None,
+    parsed_range: ParsedRange,
+    status: ResultStatus,
+) -> list[str]:
+    """Run all validation checks and return non-empty reason codes."""
+    checks = [
+        _check_catalog_match(matches),
+        value_result.reason,
+        _check_unit(candidate.unit_text, entry, unit_normalized),
+        _check_range(parsed_range),
+        _check_plausibility(value_result.number, entry),
+        _check_flag_agreement(candidate.flag_text, status, parsed_range),
+    ]
+    return [reason for reason in checks if reason is not None]
+
+
+def build_parsed_result(
+    candidate: RawResultCandidate, catalog: list[CatalogEntry]
+) -> ParsedResult:
+    """Interpret, classify, and validate one raw result candidate."""
+    value_result = parse_result_value(candidate.value_text)
+    matches = find_catalog_matches(candidate.name_text, candidate.unit_text, catalog)
+    matched_entry = matches[0] if len(matches) == 1 else None
+    parsed_range = parse_reference_range(candidate.range_text)
+    unit_normalized = (
+        match_unit(candidate.unit_text, matched_entry) if matched_entry else None
+    )
+
+    if value_result.number is not None and parsed_range.range_type in USABLE_RANGE_TYPES:
+        status = classify_value(value_result.number, parsed_range)
+    else:
+        status = ResultStatus.UNKNOWN
+
+    reasons = _collect_reasons(
+        candidate=candidate,
+        value_result=value_result,
+        matches=matches,
+        entry=matched_entry,
+        unit_normalized=unit_normalized,
+        parsed_range=parsed_range,
+        status=status,
+    )
+    parse_status = ParseStatus.VERIFIED if not reasons else ParseStatus.NEEDS_REVIEW
+
+    return ParsedResult(
+        original_name=candidate.name_text,
+        test_id=matched_entry.test_id if matched_entry else None,
+        canonical_name=matched_entry.canonical_name if matched_entry else None,
+        value=value_result.number,
+        value_text=candidate.value_text,
+        unit=candidate.unit_text,
+        unit_normalized=unit_normalized,
+        reference=parsed_range,
+        status=status,
+        lab_flag=candidate.flag_text,
+        is_lab_critical=is_critical_flag(candidate.flag_text),
+        parse_status=parse_status,
+        review_reasons=reasons,
+        source=candidate.source,
+    )

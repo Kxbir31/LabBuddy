@@ -78,3 +78,63 @@ def encrypted_pdf(tmp_path: Path) -> Path:
     pdf_canvas.drawString(50, 750, "Protected report")
     pdf_canvas.save()
     return pdf_path
+
+
+@pytest.fixture
+def borderless_report_pdf(tmp_path: Path) -> Path:
+    """Create a borderless report aligned with spaces and no table lines."""
+    pdf_path = tmp_path / "borderless_report.pdf"
+    pdf_canvas = canvas.Canvas(str(pdf_path), pagesize=A4)
+    pdf_canvas.setFont("Courier", 10)
+    lines = [
+        "Metro Pathology Clinic",
+        "Collection Date: 10/11/2026",
+        "",
+        "Test                   Result  Flag  Unit     Reference Range",
+        "Haemoglobin            11.2    L     g/dL     13.0 - 17.0",
+        "Total Cholesterol      182           mg/dL    < 200",
+        "Fasting Glucose        95            mg/dL    70 - 100",
+        "TSH                    2.4           mIU/L    0.4 - 4.0",
+    ]
+    y_position = 780
+    for line in lines:
+        pdf_canvas.drawString(40, y_position, line)
+        y_position -= 18
+    pdf_canvas.save()
+    return pdf_path
+
+
+MIXED_TABLE_DATA = [
+    ["Test", "Result", "Flag", "Unit", "Reference Range"],
+    ["Hemoglobin", "14.2", "", "g/dL", "13.0 - 17.0"],
+    ["Mystery Marker X", "5.0", "", "U/L", "1.0 - 10.0"],
+    ["Fasting Glucose", "95", "", "", "70 - 100"],
+    ["LDL Cholesterol", "115", "", "mg/dL", "Optimal: <100\nNear optimal: 100-129"],
+    ["TSH", "<0.5", "", "mIU/L", "0.4 - 4.0"],
+    ["Total Cholesterol", "240", "H", "mg/dL", "< 200"],
+]
+
+
+@pytest.fixture
+def mixed_report_pdf(tmp_path: Path) -> Path:
+    """Create a gridded report mixing valid, flagged, and review-needed rows."""
+    pdf_path = tmp_path / "mixed_report.pdf"
+    pdf_canvas = canvas.Canvas(str(pdf_path), pagesize=A4)
+    pdf_canvas.setFont("Helvetica", 12)
+    pdf_canvas.drawString(50, 780, "Sunrise Diagnostics Lab")
+    pdf_canvas.drawString(50, 760, "Collection Date: 12/11/2026")
+
+    table = Table(MIXED_TABLE_DATA, colWidths=[120, 60, 45, 65, 160])
+    table.setStyle(
+        TableStyle(
+            [
+                ("GRID", (0, 0), (-1, -1), 1, colors.black),
+                ("FONTNAME", (0, 0), (-1, -1), "Helvetica"),
+                ("FONTSIZE", (0, 0), (-1, -1), 9),
+            ]
+        )
+    )
+    table.wrapOn(pdf_canvas, 450, 400)
+    table.drawOn(pdf_canvas, 50, 520)
+    pdf_canvas.save()
+    return pdf_path
