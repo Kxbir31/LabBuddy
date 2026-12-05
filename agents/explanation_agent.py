@@ -60,21 +60,26 @@ class InvalidExplanationResponseError(ExplanationGenerationError):
     """Raised when the model output fails schema or test_id validation."""
 
 
-def build_explanation_agent(model_name: str | None = None) -> LlmAgent:
+def build_explanation_agent(
+    model_name: str | None = None, api_key: str | None = None
+) -> LlmAgent:
     """Construct the ADK LlmAgent configured for ExplanationResponse output."""
     active_model = model_name or get_settings().model_name
+    llm_kwargs = {"api_key": api_key} if api_key else {}
     return LlmAgent(
         name="explanation_agent",
-        model=LiteLlm(model=active_model),
+        model=LiteLlm(model=active_model, **llm_kwargs),
         instruction=EXPLANATION_SYSTEM_INSTRUCTION,
         output_schema=ExplanationResponse,
         output_key=OUTPUT_KEY,
     )
 
 
-def build_explanation_workflow(model_name: str | None = None) -> Workflow:
+def build_explanation_workflow(
+    model_name: str | None = None, api_key: str | None = None
+) -> Workflow:
     """Wrap the explanation LlmAgent in an ADK graph Workflow."""
-    agent = build_explanation_agent(model_name=model_name)
+    agent = build_explanation_agent(model_name=model_name, api_key=api_key)
     return Workflow(name="explanation_workflow", edges=[(START, agent)])
 
 
@@ -148,7 +153,11 @@ async def _run_workflow_async(workflow: Workflow, prompt: str) -> object:
 
 
 def _execute_explanation_workflow(workflow: Workflow, prompt: str) -> object:
-    """Run the explanation workflow synchronously and map transport errors."""
+    """Run the explanation workflow synchronously and map transport errors.
+
+    Uses `asyncio.run()` for the synchronous public API; callers already inside
+    a running event loop should await `_run_workflow_async` instead.
+    """
     try:
         return asyncio.run(_run_workflow_async(workflow, prompt))
     except (OpenAIError, OSError, RuntimeError, ValueError) as exc:
@@ -173,9 +182,11 @@ def generate_explanation(
     """Generate a validated ExplanationResponse for a ReportExplanationContext."""
     serialized_context = serialize_explanation_context(context)
     active_settings = settings or get_settings()
-    _resolve_api_key(active_settings)
+    api_key = _resolve_api_key(active_settings)
 
-    workflow = build_explanation_workflow(model_name=active_settings.model_name)
+    workflow = build_explanation_workflow(
+        model_name=active_settings.model_name, api_key=api_key
+    )
     logger.info(
         "Generating explanation for %d test(s) using model=%s.",
         len(context.tests),

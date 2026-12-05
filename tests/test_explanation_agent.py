@@ -22,7 +22,7 @@ from agents.explanation_schemas import (
     ExplanationResponse,
     ObservationContext,
     ReportExplanationContext,
-    TestExplanationContext,
+    TestExplanationContext as ExplanationTestContext,
 )
 from config.settings import Settings
 from services.result_schemas import RangeType, ResultStatus
@@ -32,7 +32,7 @@ def _sample_context(test_ids: list[str] | None = None) -> ReportExplanationConte
     """Build a minimal ReportExplanationContext without any database."""
     ids = test_ids if test_ids is not None else ["CBC_HEMOGLOBIN"]
     tests = [
-        TestExplanationContext(
+        ExplanationTestContext(
             test_id=tid,
             display_name=tid,
             observations=[
@@ -167,3 +167,29 @@ def test_generate_explanation_mocked_success(
     assert len(captured_prompts) == 1
     assert "CBC_HEMOGLOBIN" in captured_prompts[0]
     assert result.findings[0].test_id == "CBC_HEMOGLOBIN"
+
+
+def test_generate_explanation_forwards_settings_api_key_to_litellm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """API key from Settings reaches LiteLlm._additional_args without mutating os.environ."""
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    captured_keys: list[object] = []
+
+    async def fake_runner(workflow: object, prompt: str) -> object:
+        agent_node = next(
+            node for node in workflow.graph.nodes if node.name == "explanation_agent"
+        )
+        captured_keys.append(agent_node.model._additional_args.get("api_key"))
+        return {
+            "findings": [
+                {"test_id": "CBC_HEMOGLOBIN", "narrative": "Within reference range."}
+            ]
+        }
+
+    monkeypatch.setattr(explanation_agent, "_run_workflow_async", fake_runner)
+    settings = Settings(_env_file=None, groq_api_key="gsk_from_settings_only")
+    generate_explanation(_sample_context(), settings=settings)
+
+    assert captured_keys == ["gsk_from_settings_only"]
+    assert "GROQ_API_KEY" not in __import__("os").environ
