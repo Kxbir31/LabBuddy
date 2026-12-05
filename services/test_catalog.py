@@ -1,0 +1,98 @@
+"""Catalog of canonical blood tests, aliases, units, and sanity bounds."""
+
+import json
+import re
+from pathlib import Path
+
+from pydantic import BaseModel
+
+DEFAULT_CATALOG_PATH = (
+    Path(__file__).resolve().parent.parent / "config" / "test_catalog.json"
+)
+NON_ALNUM_PATTERN = re.compile(r"[^a-z0-9]+")
+
+
+class CatalogEntry(BaseModel):
+    """Single canonical lab test definition in the catalog."""
+
+    test_id: str
+    canonical_name: str
+    category: str
+    aliases: list[str]
+    canonical_unit: str
+    unit_aliases: list[str]
+    plausible_min: float
+    plausible_max: float
+
+
+class CatalogFile(BaseModel):
+    """Top-level structure of test_catalog.json."""
+
+    entries: list[CatalogEntry]
+
+
+def load_catalog(path: Path | None = None) -> list[CatalogEntry]:
+    """Load and validate the test catalog JSON, rejecting duplicate test_ids."""
+    catalog_path = path or DEFAULT_CATALOG_PATH
+    raw_data = json.loads(catalog_path.read_text(encoding="utf-8"))
+    if isinstance(raw_data, list):
+        entries = [CatalogEntry.model_validate(item) for item in raw_data]
+    else:
+        entries = CatalogFile.model_validate(raw_data).entries
+
+    seen_ids: set[str] = set()
+    for entry in entries:
+        if entry.test_id in seen_ids:
+            raise ValueError(f"Duplicate test_id in catalog: {entry.test_id}")
+        seen_ids.add(entry.test_id)
+    return entries
+
+
+def normalize_test_name(name: str) -> str:
+    """Lowercase a test name and collapse punctuation into single spaces."""
+    lowered = name.lower()
+    spaced = NON_ALNUM_PATTERN.sub(" ", lowered)
+    return " ".join(spaced.split())
+
+
+def normalize_unit_key(unit: str) -> str:
+    """Normalize a unit string for spelling comparison only."""
+    cleaned = unit.strip().lower()
+    cleaned = cleaned.replace(" ", "").replace(".", "")
+    cleaned = cleaned.replace("µ", "u").replace("μ", "u")
+    cleaned = cleaned.replace("×", "x").replace("**", "^")
+    return cleaned
+
+
+def match_unit(unit_text: str, entry: CatalogEntry) -> str | None:
+    """Return canonical_unit if unit_text matches any alias, else None."""
+    target_key = normalize_unit_key(unit_text)
+    if not target_key:
+        return None
+    for alias in entry.unit_aliases:
+        if normalize_unit_key(alias) == target_key:
+            return entry.canonical_unit
+    return None
+
+
+def find_catalog_matches(
+    name: str, unit_text: str, catalog: list[CatalogEntry]
+) -> list[CatalogEntry]:
+    """Find catalog entries matching name, disambiguating by unit if needed."""
+    target_name = normalize_test_name(name)
+    if not target_name:
+        return []
+
+    name_matches: list[CatalogEntry] = []
+    for entry in catalog:
+        normalized_aliases = [normalize_test_name(alias) for alias in entry.aliases]
+        if target_name in normalized_aliases:
+            name_matches.append(entry)
+
+    if len(name_matches) <= 1 or not unit_text.strip():
+        return name_matches
+
+    unit_filtered = [
+        entry for entry in name_matches if match_unit(unit_text, entry) is not None
+    ]
+    return unit_filtered if unit_filtered else name_matches

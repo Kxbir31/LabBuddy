@@ -4,7 +4,12 @@ import datetime
 
 import pytest
 
-from services.report_metadata import find_lab_name, find_report_date, parse_date_text
+from services.report_metadata import (
+    find_lab_name,
+    find_report_date,
+    is_ambiguous_numeric_date,
+    parse_date_text,
+)
 
 
 @pytest.mark.parametrize(
@@ -50,3 +55,28 @@ def test_find_lab_name_extracts_header_or_returns_none() -> None:
     """Lab name is extracted when a keyword matches and None otherwise."""
     assert find_lab_name(["Apex Pathology Lab\nReport"]) == "Apex Pathology Lab"
     assert find_lab_name(["Patient: Jane Doe\nHemoglobin 14.0"]) is None
+
+
+@pytest.mark.parametrize(
+    ("raw_text", "expected"),
+    [
+        ("03/04/2026", True),
+        ("03-04-2026", True),
+        ("03.04.2026", True),
+        ("05/05/2026", False),
+        ("25/04/2026", False),
+        ("05 Dec 2026", False),
+        ("2026-04-03", False),
+    ],
+)
+def test_is_ambiguous_numeric_date_rules(raw_text: str, expected: bool) -> None:
+    """Ambiguous only when both first numbers are <= 12 and different."""
+    assert is_ambiguous_numeric_date(raw_text) is expected
+
+
+def test_find_report_date_sets_is_ambiguous_flag() -> None:
+    """find_report_date propagates ambiguity from the matched date text."""
+    ambiguous = find_report_date(["Collection Date: 03/04/2026"], day_first=True)
+    clear = find_report_date(["Collection Date: 25/04/2026"], day_first=True)
+    assert ambiguous is not None and ambiguous.is_ambiguous is True
+    assert clear is not None and clear.is_ambiguous is False

@@ -1,6 +1,5 @@
-"""Pytest fixtures generating synthetic PDFs for LabBuddy Phase 1 tests."""
+"""Pytest fixtures generating synthetic PDFs for LabBuddy tests."""
 
-import sys
 from pathlib import Path
 
 import pytest
@@ -8,10 +7,6 @@ from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 from reportlab.platypus import Table, TableStyle
-
-PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
-if PROJECT_ROOT not in sys.path:
-    sys.path.insert(0, PROJECT_ROOT)
 
 SAMPLE_TABLE_DATA = [
     ["Test", "Result", "Unit", "Reference Range"],
@@ -64,4 +59,22 @@ def fake_pdf(tmp_path: Path) -> Path:
     """Create a plain-text file renamed with a .pdf extension."""
     pdf_path = tmp_path / "not_really.pdf"
     pdf_path.write_text("This is plain text, not a PDF.", encoding="utf-8")
+    return pdf_path
+
+
+@pytest.fixture
+def truncated_pdf(tmp_path: Path) -> Path:
+    """Create a corrupted PDF that starts with %PDF but is cut off mid-stream."""
+    pdf_path = tmp_path / "truncated.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog")
+    return pdf_path
+
+
+@pytest.fixture
+def encrypted_pdf(tmp_path: Path) -> Path:
+    """Create a password-protected PDF using reportlab encryption."""
+    pdf_path = tmp_path / "encrypted.pdf"
+    pdf_canvas = canvas.Canvas(str(pdf_path), pagesize=A4, encrypt="secret123")
+    pdf_canvas.drawString(50, 750, "Protected report")
+    pdf_canvas.save()
     return pdf_path

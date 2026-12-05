@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from config.settings import Settings
-from services.errors import ScannedPdfError
+from services.errors import ScannedPdfError, UnreadablePdfError
 from services.ingestion import SCANNED_PDF_MESSAGE, ingest_report
 from services.pdf_extractor import compute_file_hash
 
@@ -39,3 +39,15 @@ def test_ingest_report_same_file_twice_produces_same_hash(
     first = ingest_report(synthetic_report_pdf, settings=Settings())
     second = ingest_report(synthetic_report_pdf, settings=Settings())
     assert first.file_hash == second.file_hash
+
+
+def test_ingest_report_rejects_truncated_pdf(truncated_pdf: Path) -> None:
+    """Truncated PDFs raise UnreadablePdfError."""
+    with pytest.raises(UnreadablePdfError):
+        ingest_report(truncated_pdf, settings=Settings())
+
+
+def test_ingest_report_rejects_encrypted_pdf(encrypted_pdf: Path) -> None:
+    """Password-protected PDFs raise UnreadablePdfError."""
+    with pytest.raises(UnreadablePdfError):
+        ingest_report(encrypted_pdf, settings=Settings())
