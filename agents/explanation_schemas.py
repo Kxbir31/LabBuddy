@@ -2,13 +2,15 @@
 
 import datetime
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from services.result_schemas import RangeType, ResultStatus
 
 
 class ExplanationFinding(BaseModel):
     """Single narrative finding returned by the future explanation agent."""
+
+    model_config = ConfigDict(extra="forbid")
 
     test_id: str
     narrative: str
@@ -25,6 +27,8 @@ class ExplanationFinding(BaseModel):
 
 class ExplanationResponse(BaseModel):
     """Schema-bound LLM response containing only test IDs and narratives."""
+
+    model_config = ConfigDict(extra="forbid")
 
     findings: list[ExplanationFinding] = Field(default_factory=list)
 
@@ -89,7 +93,6 @@ class TestExplanationContext(BaseModel):
 
     test_id: str
     display_name: str
-    canonical_unit: str | None
     observations: list[ObservationContext]
     transitions: list[TransitionContext] = Field(default_factory=list)
     profile: ProfileSummaryContext | None = None

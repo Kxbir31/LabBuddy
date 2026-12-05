@@ -116,11 +116,21 @@ def _build_test_context(
     return TestExplanationContext(
         test_id=test_id,
         display_name=_resolve_display_name(test_id, history, catalog_by_id),
-        canonical_unit=history[-1].unit_normalized,
         observations=observations,
         transitions=_to_transition_contexts(transitions, history),
         profile=_to_profile_summary(profile),
     )
+
+
+def _deduplicate_preserve_order(test_ids: list[str]) -> list[str]:
+    """Return unique test_ids while preserving their first-seen order."""
+    seen: set[str] = set()
+    unique: list[str] = []
+    for test_id in test_ids:
+        if test_id not in seen:
+            seen.add(test_id)
+            unique.append(test_id)
+    return unique
 
 
 def build_explanation_context(
@@ -129,10 +139,16 @@ def build_explanation_context(
     test_ids: list[str] | None = None,
     catalog: list[CatalogEntry] | None = None,
 ) -> ReportExplanationContext:
-    """Build the complete typed explanation context from stored longitudinal memory."""
+    """Build the complete typed explanation context from stored longitudinal memory.
+
+    Expects `rebuild_user_memory()` to have been run after any report
+    ingestion, exclusion, or deletion; derived tables do not store a freshness
+    watermark, so stale derived memory cannot be detected automatically here.
+    """
     active_catalog = catalog if catalog is not None else load_catalog()
     catalog_by_id = {entry.test_id: entry for entry in active_catalog}
-    target_ids = test_ids if test_ids is not None else repository.get_user_test_ids(user_id)
+    raw_ids = test_ids if test_ids is not None else repository.get_user_test_ids(user_id)
+    target_ids = _deduplicate_preserve_order(raw_ids)
 
     test_contexts: list[TestExplanationContext] = []
     for test_id in target_ids:

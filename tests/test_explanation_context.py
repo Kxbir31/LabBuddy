@@ -91,6 +91,34 @@ def test_explanation_response_rejects_blank_narrative_and_test_id() -> None:
         ExplanationFinding(test_id=" ", narrative="Valid narrative.")
 
 
+@pytest.mark.parametrize(
+    "extra_field",
+    [
+        {"value": 14.0},
+        {"unit": "g/dL"},
+        {"status": "NORMAL"},
+        {"transition_label": "remained_normal"},
+    ],
+)
+def test_explanation_finding_forbids_unexpected_fields(
+    extra_field: dict[str, object],
+) -> None:
+    """ExplanationFinding rejects extra fields like values, units, statuses, or labels."""
+    payload: dict[str, object] = {
+        "test_id": "CBC_HEMOGLOBIN",
+        "narrative": "Within range.",
+        **extra_field,
+    }
+    with pytest.raises(ValidationError):
+        ExplanationFinding.model_validate(payload)
+
+
+def test_explanation_response_forbids_unexpected_fields() -> None:
+    """ExplanationResponse rejects unexpected top-level fields."""
+    with pytest.raises(ValidationError):
+        ExplanationResponse.model_validate({"findings": [], "summary": "extra"})
+
+
 def test_build_explanation_context_preserves_ranges_order_and_precomputed_values(
     tmp_path: Path,
 ) -> None:
@@ -142,7 +170,6 @@ def test_build_explanation_context_preserves_ranges_order_and_precomputed_values
     hb = context.tests[0]
     assert hb.test_id == "CBC_HEMOGLOBIN"
     assert hb.display_name == "Hemoglobin"
-    assert hb.canonical_unit == "g/dL"
 
     assert [o.report_id for o in hb.observations] == [r_earlier, r_later]
     assert [o.report_date for o in hb.observations] == [
@@ -226,3 +253,54 @@ def test_build_explanation_context_handles_missing_transitions_and_profile(
     assert len(context.tests[0].observations) == 1
     assert context.tests[0].transitions == []
     assert context.tests[0].profile is None
+
+
+def test_build_explanation_context_deduplicates_test_ids_preserving_order(
+    tmp_path: Path,
+) -> None:
+    """Duplicate test_ids are deduplicated while preserving input order."""
+    repo = ReportRepository(tmp_path / "dedup_ids.db")
+    repo.save_report(
+        "u1",
+        _ingested("h1"),
+        ParseOutcome(
+            results=[
+                _result(test_id="CBC_HEMOGLOBIN", value=14.0),
+                _result(test_id="CBC_WBC", original_name="WBC", value=7.5, unit="10^3/uL", ref_low=4.0, ref_high=11.0),
+            ],
+            unparsed_rows=[],
+        ),
+        datetime.date(2026, 1, 10),
+        DateSource.USER_CONFIRMED,
+    )
+
+    context = build_explanation_context(
+        repo, "u1", test_ids=["CBC_WBC", "CBC_HEMOGLOBIN", "CBC_WBC"]
+    )
+    assert [t.test_id for t in context.tests] == ["CBC_WBC", "CBC_HEMOGLOBIN"]
+
+
+def test_build_explanation_context_preserves_distinct_canonical_units_per_observation(
+    tmp_path: Path,
+) -> None:
+    """Observations with different unit_normalized values each keep their own unit."""
+    repo = ReportRepository(tmp_path / "mixed_units.db")
+    first = _result(value=100.0, unit="mg/dL", ref_low=70.0, ref_high=100.0)
+    second = _result(value=5.5, unit="mmol/L", ref_low=3.9, ref_high=5.6).model_copy(
+        update={"unit_normalized": "mmol/L"}
+    )
+    repo.save_report(
+        "u1", _ingested("h1"), ParseOutcome(results=[first], unparsed_rows=[]),
+        datetime.date(2026, 1, 10), DateSource.USER_CONFIRMED,
+    )
+    repo.save_report(
+        "u1", _ingested("h2"), ParseOutcome(results=[second], unparsed_rows=[]),
+        datetime.date(2026, 2, 10), DateSource.USER_CONFIRMED,
+    )
+
+    context = build_explanation_context(repo, "u1")
+    obs = context.tests[0].observations
+    assert [(o.unit, o.unit_normalized) for o in obs] == [
+        ("mg/dL", "g/dL"),
+        ("mmol/L", "mmol/L"),
+    ]
