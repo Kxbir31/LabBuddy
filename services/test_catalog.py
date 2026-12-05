@@ -50,7 +50,8 @@ def load_catalog(path: Path | None = None) -> list[CatalogEntry]:
 
 def normalize_test_name(name: str) -> str:
     """Lowercase a test name and collapse punctuation into single spaces."""
-    lowered = name.lower()
+    # Remove periods first so abbreviations like "S.G.P.T." become "sgpt".
+    lowered = name.lower().replace(".", "")
     spaced = NON_ALNUM_PATTERN.sub(" ", lowered)
     return " ".join(spaced.split())
 

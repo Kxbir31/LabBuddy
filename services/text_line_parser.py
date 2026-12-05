@@ -8,9 +8,9 @@ TEXT_LINE_PATTERN = re.compile(
     r"""
     ^\s*
     (?P<name>[A-Za-z][A-Za-z0-9\s()/%.,+-]*?)   # leading test name
-    \s{2,}                                       # column gap before the numeric value
+    \s+                                          # whitespace before the numeric value
     (?P<value>(?:<=|>=|<|>|≤|≥)?\s*              # optional qualifier symbol
-        [+-]?\d[\d,]*(?:\.\d+)?)                 # standalone result number
+        [+-]?\d[\d,]*(?:\.\d+)?)(?=\s|$)         # standalone result number
     (?:\s+(?P<flag>HH|LL|High|Low|Critical|Panic|H|L)\b)?  # optional lab flag
     (?:\s+(?P<unit>(?:10\^\d+|[A-Za-zµμ%])[^\s]*))?        # optional unit token
     (?:\s+(?P<range>.+?))?                       # remaining text as reference range
