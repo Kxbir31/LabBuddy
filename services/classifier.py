@@ -7,24 +7,38 @@ LOW_FLAGS = frozenset({"l", "low", "ll"})
 CRITICAL_KEYWORDS = ("critical", "panic")
 
 
+def _is_below_low(value: float, reference: ParsedRange) -> bool:
+    """Return True if value violates the lower bound."""
+    if reference.low is None:
+        return False
+    if reference.low_inclusive:
+        return value < reference.low
+    return value <= reference.low
+
+
+def _is_above_high(value: float, reference: ParsedRange) -> bool:
+    """Return True if value violates the upper bound."""
+    if reference.high is None:
+        return False
+    if reference.high_inclusive:
+        return value > reference.high
+    return value >= reference.high
+
+
 def classify_value(value: float, reference: ParsedRange) -> ResultStatus:
     """Classify a numeric value against its own parsed reference range."""
     if reference.range_type == RangeType.TWO_SIDED:
-        if reference.low is not None and value < reference.low:
+        if _is_below_low(value, reference):
             return ResultStatus.LOW
-        if reference.high is not None and value > reference.high:
+        if _is_above_high(value, reference):
             return ResultStatus.HIGH
         return ResultStatus.NORMAL
 
     if reference.range_type == RangeType.UPPER_ONLY:
-        if reference.high is not None and value > reference.high:
-            return ResultStatus.HIGH
-        return ResultStatus.NORMAL
+        return ResultStatus.HIGH if _is_above_high(value, reference) else ResultStatus.NORMAL
 
     if reference.range_type == RangeType.LOWER_ONLY:
-        if reference.low is not None and value < reference.low:
-            return ResultStatus.LOW
-        return ResultStatus.NORMAL
+        return ResultStatus.LOW if _is_below_low(value, reference) else ResultStatus.NORMAL
 
     return ResultStatus.UNKNOWN
 

@@ -2,6 +2,7 @@
 
 from services.result_schemas import ExtractionMethod, RawResultCandidate, SourceInfo
 from services.schemas import RawTableRow
+from services.value_parser import split_value_and_flag
 
 DEFAULT_FOUR_COLUMN_MAP = {"name": 0, "value": 1, "unit": 2, "range": 3}
 
@@ -66,14 +67,30 @@ def _row_to_candidate(
     value_text = _cell_at(cells, column_map, "value")
     if not name_text or not value_text:
         return None
+
+    flag_text = _cell_at(cells, column_map, "flag")
+    if not flag_text:
+        value_text, flag_text = split_value_and_flag(value_text)
+
     return RawResultCandidate(
         name_text=name_text,
         value_text=value_text,
         unit_text=_cell_at(cells, column_map, "unit"),
         range_text=_cell_at(cells, column_map, "range"),
-        flag_text=_cell_at(cells, column_map, "flag"),
+        flag_text=flag_text,
         source=_build_source(row, cells),
     )
+
+
+def _resolve_active_map(
+    cells: list[str], column_map: dict[str, int] | None
+) -> dict[str, int] | None:
+    """Return the column map for a row, falling back to default 4-column order."""
+    if column_map is not None:
+        return column_map
+    if len(cells) == 4:
+        return DEFAULT_FOUR_COLUMN_MAP
+    return None
 
 
 def rows_to_candidates(
@@ -89,7 +106,6 @@ def rows_to_candidates(
         if row.page_number != current_page:
             current_page = row.page_number
             column_map = None
-
         cells = _collapse_cells(row.cells)
         detected_map = find_column_map(cells)
         if detected_map is not None:
@@ -99,14 +115,8 @@ def rows_to_candidates(
         non_empty_count = sum(1 for cell in cells if cell)
         if non_empty_count <= 1 or not _has_any_digit(cells):
             continue
-
-        active_map = column_map
-        if active_map is None and len(cells) == 4:
-            active_map = DEFAULT_FOUR_COLUMN_MAP
-
-        candidate = (
-            _row_to_candidate(row, cells, active_map) if active_map is not None else None
-        )
+        active_map = _resolve_active_map(cells, column_map)
+        candidate = _row_to_candidate(row, cells, active_map) if active_map else None
         if candidate is not None:
             candidates.append(candidate)
         elif non_empty_count >= MIN_UNPARSED_NON_EMPTY_CELLS:

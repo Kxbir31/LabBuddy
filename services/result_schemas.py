@@ -75,6 +75,8 @@ class ParsedRange(BaseModel):
 
     low: float | None = None
     high: float | None = None
+    low_inclusive: bool = True
+    high_inclusive: bool = True
     range_type: RangeType
     original_text: str
 
@@ -89,7 +91,10 @@ class ParsedResult(BaseModel):
     value_text: str
     unit: str
     unit_normalized: str | None = None
+    value_canonical: float | None = None
     reference: ParsedRange
+    ref_low_canonical: float | None = None
+    ref_high_canonical: float | None = None
     status: ResultStatus
     lab_flag: str = ""
     is_lab_critical: bool = False
@@ -98,8 +103,17 @@ class ParsedResult(BaseModel):
     source: SourceInfo
 
 
+class MissedTestHint(BaseModel):
+    """Hint for a catalog alias seen in page text with no extracted result."""
+
+    page_number: int = Field(ge=1)
+    matched_alias: str
+    candidate_test_ids: list[str]
+
+
 class ParseOutcome(BaseModel):
     """Full output of parsing an ingested PDF report."""
 
     results: list[ParsedResult]
     unparsed_rows: list[SourceInfo]
+    possibly_missed_tests: list[MissedTestHint] = Field(default_factory=list)
