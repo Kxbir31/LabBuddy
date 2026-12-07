@@ -102,9 +102,9 @@ def test_report_centric_explanation_rdw_sd_h_retry_fallback_history_and_isolatio
             }
         return {
             "findings": [
-                {"test_id": "CBC_RDW_SD", "narrative": "RDW-SD was 50.2 fL on 2026-01-10, above 39.0 - 46.0 fL."},
-                {"test_id": "CBC_HEMOGLOBIN", "narrative": "Hemoglobin was 11.5 g/dL on 2026-01-10, below 13.0 - 17.0 g/dL."},
-                {"test_id": "CBC_WBC", "narrative": "WBC was 6.8 10^3/uL on 2026-01-10, within 4.0 - 11.0 10^3/uL."},
+                {"test_id": "CBC_RDW_SD", "narrative": "RDW-SD was 50.2 fL on 2026-01-10 (reference range 39.0 - 46.0 fL)."},
+                {"test_id": "CBC_HEMOGLOBIN", "narrative": "Hemoglobin was 11.5 g/dL on 2026-01-10 (reference range 13.0 - 17.0 g/dL)."},
+                {"test_id": "CBC_WBC", "narrative": "Total WBC Count was 6.8 on 2026-01-10 (reference range 4.0 - 11.0)."},
             ]
         }
 

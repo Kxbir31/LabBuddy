@@ -387,6 +387,12 @@ class ExplanationAppService:
                 *(obs.report_id for tc in context.tests for obs in tc.observations),
             }
         )
+        active_validation = (
+            pipeline_result.retry_validation or pipeline_result.initial_validation
+        )
+        validation_status = (
+            active_validation.status.value if active_validation is not None else "VALID"
+        )
         warnings = [
             {
                 "test_id": issue.test_id,
@@ -394,7 +400,7 @@ class ExplanationAppService:
                 "category": issue.category,
                 "message": issue.message,
             }
-            for issue in pipeline_result.final_validation.issues
+            for issue in (active_validation.issues if active_validation is not None else [])
         ]
         findings_payload = [
             {"test_id": f.test_id, "narrative": f.narrative}
@@ -411,7 +417,7 @@ class ExplanationAppService:
                     summary_text=summary_text,
                     source=pipeline_result.source.value,
                     retried=pipeline_result.retried,
-                    validation_status=pipeline_result.final_validation.status.value,
+                    validation_status=validation_status,
                     warnings=warnings,
                     findings=findings_payload,
                     report_ids=referenced_report_ids,
