@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from api.routes.auth import router as auth_router
 from api.routes.health import router as health_router
+from api.routes.reports import router as reports_router
 from app.config import AppSettings, get_app_settings
 from app.exceptions import register_exception_handlers
 from app.middleware import RequestLoggingMiddleware
@@ -51,6 +52,7 @@ def create_app(app_settings: AppSettings | None = None) -> FastAPI:
 
     app.include_router(health_router)
     app.include_router(auth_router)
+    app.include_router(reports_router)
     return app
 
 

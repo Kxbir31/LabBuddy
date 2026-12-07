@@ -11,6 +11,7 @@ from config.settings import Settings, get_settings
 from database.models import StoredUser
 from database.repository import ReportRepository
 from services.application.auth_service import AuthService
+from services.application.report_service import ReportAppService
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -50,3 +51,16 @@ def get_current_user(
 ) -> StoredUser:
     """Resolve authenticated user from the verified bearer session token."""
     return auth_service.authenticate_token(token)
+
+
+def get_report_app_service(
+    repository: ReportRepository = Depends(get_repository),
+    ai_settings: Settings = Depends(get_ai_settings),
+    app_settings: AppSettings = Depends(get_app_settings),
+) -> ReportAppService:
+    """Provide ReportAppService configured with repository and upload limits."""
+    return ReportAppService(
+        repository=repository,
+        ai_settings=ai_settings,
+        max_upload_size_mb=app_settings.max_upload_size_mb,
+    )
