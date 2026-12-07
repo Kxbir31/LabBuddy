@@ -10,6 +10,7 @@ from app.exceptions import AuthenticationError
 from config.settings import Settings, get_settings
 from database.models import StoredUser
 from database.repository import ReportRepository
+from services.application.analytics_service import AnalyticsService
 from services.application.auth_service import AuthService
 from services.application.explanation_app_service import ExplanationAppService
 from services.application.report_service import ReportAppService
@@ -73,3 +74,10 @@ def get_explanation_app_service(
 ) -> ExplanationAppService:
     """Provide ExplanationAppService wrapping Phase 5 explanation generation."""
     return ExplanationAppService(repository=repository, ai_settings=ai_settings)
+
+
+def get_analytics_service(
+    repository: ReportRepository = Depends(get_repository),
+) -> AnalyticsService:
+    """Provide AnalyticsService for dashboard and longitudinal analytics."""
+    return AnalyticsService(repository=repository)
