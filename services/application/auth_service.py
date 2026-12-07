@@ -129,6 +129,24 @@ class AuthService:
         if token and token.strip():
             self.repository.revoke_session(hash_session_token(token.strip()))
 
+    def reset_user_data(
+        self,
+        user_id: str,
+        current_token: str,
+        *,
+        confirm: bool,
+        confirmation_phrase: str,
+    ) -> None:
+        """Atomically delete all user workspace data while retaining account & current session."""
+        if not confirm or confirmation_phrase.strip() != "DELETE MY DATA":
+            raise ValidationAppError(
+                "Explicit confirmation and typed phrase 'DELETE MY DATA' are required."
+            )
+        self.repository.delete_all_user_data(
+            user_id,
+            keep_token_hash=hash_session_token(current_token.strip()),
+        )
+
     def _issue_session(self, user_id: str) -> tuple[str, datetime.datetime]:
         token = secrets.token_urlsafe(32)
         expires_at = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(

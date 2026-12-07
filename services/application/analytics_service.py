@@ -39,7 +39,10 @@ class AnalyticsService:
 
         test_ids = self.repository.get_user_test_ids(user_id)
         latest_items: list[DashboardLatestResultItem] = []
-        abnormal_items: list[DashboardLatestResultItem] = []
+        high_items: list[DashboardLatestResultItem] = []
+        low_items: list[DashboardLatestResultItem] = []
+        other_items: list[DashboardLatestResultItem] = []
+        normal_items: list[DashboardLatestResultItem] = []
         trends: list[DashboardTrendItem] = []
 
         for tid in test_ids:
@@ -61,8 +64,14 @@ class AnalyticsService:
                 is_lab_critical=latest.is_lab_critical,
             )
             latest_items.append(item)
-            if latest.status in {ResultStatus.LOW, ResultStatus.HIGH}:
-                abnormal_items.append(item)
+            if latest.status == ResultStatus.HIGH:
+                high_items.append(item)
+            elif latest.status == ResultStatus.LOW:
+                low_items.append(item)
+            elif latest.status == ResultStatus.NORMAL:
+                normal_items.append(item)
+            else:
+                other_items.append(item)
 
             profile = self.repository.get_test_profile(user_id, tid)
             latest_note = self.repository.get_latest_explanation(user_id, tid)
@@ -84,8 +93,9 @@ class AnalyticsService:
                     )
                 )
 
-        latest_items.sort(key=lambda x: (x.report_date, x.report_id), reverse=True)
-        abnormal_items.sort(key=lambda x: (x.report_date, x.report_id), reverse=True)
+        for bucket in (latest_items, high_items, low_items, other_items, normal_items):
+            bucket.sort(key=lambda x: (x.report_date, x.report_id), reverse=True)
+        abnormal_items = high_items + low_items
 
         seen_note_ids: set[int] = set()
         stale_count = 0
@@ -96,14 +106,25 @@ class AnalyticsService:
                 seen_note_ids.add(note.id)
                 if is_explanation_stale(self.repository, note):
                     stale_count += 1
+            rep_note = self.repository.get_latest_report_explanation(user_id, rep.id)
+            if rep_note is not None:
+                seen_note_ids.add(-rep_note.id)
+                if rep.is_excluded or not self.repository.are_report_ids_active(
+                    user_id, rep_note.report_ids
+                ):
+                    stale_count += 1
 
         return DashboardData(
             total_reports=len(reports),
             active_reports=len(active_reports),
             latest_report_date=latest_report_date,
             tracked_tests_count=len(test_ids),
-            latest_abnormal_results=abnormal_items[:10],
-            recently_updated_tests=latest_items[:10],
+            high_results=high_items,
+            low_results=low_items,
+            other_results=other_items,
+            normal_results=normal_items,
+            latest_abnormal_results=abnormal_items[:20],
+            recently_updated_tests=latest_items[:20],
             available_trends=trends,
             explanations_total=len(seen_note_ids),
             explanations_stale=stale_count,

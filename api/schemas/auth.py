@@ -45,3 +45,22 @@ class AuthTokenData(BaseModel):
     token_type: str = "bearer"
     expires_at: datetime.datetime
     user: UserPublic
+
+
+class UserDataResetRequest(BaseModel):
+    """Explicit two-step confirmation payload for resetting user workspace data."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirm: bool
+    confirmation_phrase: str = Field(min_length=1, max_length=64)
+
+
+class UserDataResetData(BaseModel):
+    """Result of resetting all LabBuddy workspace data for the authenticated user."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reset_completed: bool
+    account_retained: bool
+    other_sessions_revoked: bool

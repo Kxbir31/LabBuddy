@@ -52,6 +52,10 @@ class DashboardData(BaseModel):
     active_reports: int
     latest_report_date: datetime.date | None = None
     tracked_tests_count: int
+    high_results: list[DashboardLatestResultItem] = Field(default_factory=list)
+    low_results: list[DashboardLatestResultItem] = Field(default_factory=list)
+    other_results: list[DashboardLatestResultItem] = Field(default_factory=list)
+    normal_results: list[DashboardLatestResultItem] = Field(default_factory=list)
     latest_abnormal_results: list[DashboardLatestResultItem] = Field(default_factory=list)
     recently_updated_tests: list[DashboardLatestResultItem] = Field(default_factory=list)
     available_trends: list[DashboardTrendItem] = Field(default_factory=list)

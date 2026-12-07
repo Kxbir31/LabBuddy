@@ -92,26 +92,15 @@ async function switchView(view) {
   }
 }
 
-async function renderDashboard(el) {
-  const data = await apiFetch("/api/v1/analytics/dashboard");
-  el.innerHTML = `
-    <div class="page-header">
-      <h1>Dashboard</h1>
-      <button class="btn primary" id="dash-upload-btn">Upload Report</button>
-    </div>
-    <div class="grid-4">
-      <div class="panel"><div class="stat-label">Total Reports</div><div class="stat-value">${data.total_reports}</div></div>
-      <div class="panel"><div class="stat-label">Latest Report Date</div><div class="stat-value">${esc(data.latest_report_date || "None")}</div></div>
-      <div class="panel"><div class="stat-label">Tracked Tests</div><div class="stat-value">${data.tracked_tests_count}</div></div>
-      <div class="panel"><div class="stat-label">Explanations (Stale)</div><div class="stat-value">${data.explanations_total} (${data.explanations_stale})</div></div>
-    </div>
+function renderDashboardBucket(title, items, emptyText) {
+  return `
     <div class="panel">
-      <h2>Latest Abnormal Results</h2>
+      <h2>${esc(title)} (${items.length})</h2>
       ${
-        data.latest_abnormal_results.length === 0
-          ? `<p class="subtitle">No abnormal results recorded in active reports.</p>`
+        items.length === 0
+          ? `<p class="subtitle">${esc(emptyText)}</p>`
           : `<table><thead><tr><th>Test</th><th>Value</th><th>Reference</th><th>Status</th><th>Date</th></tr></thead><tbody>
-              ${data.latest_abnormal_results
+              ${items
                 .map(
                   (r) => `<tr>
                     <td>${esc(r.test_name)}</td>
@@ -125,6 +114,31 @@ async function renderDashboard(el) {
             </tbody></table>`
       }
     </div>
+  `;
+}
+
+async function renderDashboard(el) {
+  const data = await apiFetch("/api/v1/analytics/dashboard");
+  const highResults = data.high_results || [];
+  const lowResults = data.low_results || [];
+  const otherResults = data.other_results || [];
+  const normalResults = data.normal_results || [];
+
+  el.innerHTML = `
+    <div class="page-header">
+      <h1>Dashboard</h1>
+      <button class="btn primary" id="dash-upload-btn">Upload Report</button>
+    </div>
+    <div class="grid-4">
+      <div class="panel"><div class="stat-label">Total Reports</div><div class="stat-value">${data.total_reports}</div></div>
+      <div class="panel"><div class="stat-label">Latest Report Date</div><div class="stat-value">${esc(data.latest_report_date || "None")}</div></div>
+      <div class="panel"><div class="stat-label">Tracked Tests</div><div class="stat-value">${data.tracked_tests_count}</div></div>
+      <div class="panel"><div class="stat-label">Explanations (Stale)</div><div class="stat-value">${data.explanations_total} (${data.explanations_stale})</div></div>
+    </div>
+    ${renderDashboardBucket("High Results", highResults, "No HIGH results recorded in active reports.")}
+    ${renderDashboardBucket("Low Results", lowResults, "No LOW results recorded in active reports.")}
+    ${otherResults.length > 0 ? renderDashboardBucket("Other Findings", otherResults, "") : ""}
+    ${renderDashboardBucket("Normal Results", normalResults, "No NORMAL results recorded in active reports.")}
     <div class="panel">
       <h2>Available Historical Trends</h2>
       ${
@@ -332,100 +346,123 @@ async function renderResults(el) {
   };
 }
 
-async function renderExplanations(el) {
-  const [tests, existing] = await Promise.all([
-    apiFetch("/api/v1/analytics/tests"),
-    apiFetch("/api/v1/explanations?page=1&page_size=25"),
-  ]);
-  el.innerHTML = `
-    <div class="page-header"><h1>AI Explanations</h1></div>
+function renderReportFindingsSection(title, items) {
+  if (!items || items.length === 0) return "";
+  return `
     <div class="panel">
-      <div class="alert info">Explanations are informational only and strictly grounded in your verified lab values. Not a medical diagnosis.</div>
-      ${
-        tests.length === 0
-          ? `<p class="subtitle">Upload a report with verified tests to generate explanations.</p>`
-          : `<form id="gen-exp-form" class="filter-bar">
-              <label>Test
-                <select id="exp-test-select">
-                  <option value="">All Tracked Tests</option>
-                  ${tests.map((t) => `<option value="${esc(t.test_id)}">${esc(t.test_name)}</option>`).join("")}
-                </select>
-              </label>
-              <button type="submit" id="gen-exp-btn" class="btn primary">Generate Explanations</button>
-            </form>`
-      }
-    </div>
-    <div id="exp-list">
-      ${
-        existing.items.length === 0
-          ? `<div class="panel"><p class="subtitle">No explanations generated yet.</p></div>`
-          : existing.items.map(renderExplanationCard).join("")
-      }
+      <h3>${esc(title)} (${items.length})</h3>
+      <table><thead><tr><th>Test</th><th>Value</th><th>Reference</th><th>Status</th><th>Prior Comparison</th></tr></thead><tbody>
+        ${items
+          .map(
+            (f) => `<tr>
+              <td><strong>${esc(f.test_name)}</strong></td>
+              <td>${esc(f.value_text)} ${esc(f.unit)}</td>
+              <td>${esc(f.ref_original_text || "Not provided")}</td>
+              <td><span class="badge ${esc(f.status)}">${esc(f.status)}</span></td>
+              <td>${f.previous_value != null ? `${esc(f.previous_value)} (${esc(f.previous_date)}) — ${esc(f.trend_label || "")}` : "Single observation"}</td>
+            </tr>`
+          )
+          .join("")}
+      </tbody></table>
     </div>
   `;
-  const form = document.getElementById("gen-exp-form");
-  if (form) {
-    form.onsubmit = async (e) => {
-      e.preventDefault();
-      const btn = document.getElementById("gen-exp-btn");
-      const val = document.getElementById("exp-test-select").value;
+}
+
+async function renderExplanations(el) {
+  const reports = await apiFetch("/api/v1/explanations/reports");
+  let detailHtml = "";
+  let activeReportId = state.selectedReportId;
+  if (reports.length > 0 && (!activeReportId || !reports.some((r) => r.report_id === activeReportId))) {
+    activeReportId = reports[0].report_id;
+    state.selectedReportId = activeReportId;
+  }
+
+  let detail = null;
+  if (activeReportId) {
+    detail = await apiFetch(`/api/v1/explanations/reports/${activeReportId}`);
+    const latest = detail.latest_explanation;
+    detailHtml = `
+      <div class="panel">
+        <div class="page-header" style="margin-bottom:8px;">
+          <div>
+            <h2>${esc(detail.report_label)} — ${esc(detail.report_date)}</h2>
+            <span class="stat-label">${esc(detail.file_name)} ${detail.lab_name ? `(${esc(detail.lab_name)})` : ""}</span>
+          </div>
+          ${
+            detail.is_excluded
+              ? `<span class="badge stale">Excluded</span>`
+              : `<button class="btn primary gen-rep-btn" data-id="${detail.report_id}">${latest ? (latest.is_stale ? "Regenerate Stale Analysis" : "Regenerate Analysis") : "Generate Analysis"}</button>`
+          }
+        </div>
+        ${
+          latest
+            ? `<div style="margin-top:10px;">
+                <span class="badge source">${esc(latest.source)}</span>
+                ${latest.is_stale ? `<span class="badge stale">Stale</span>` : `<span class="badge NORMAL">Up to date</span>`}
+                <span class="stat-label" style="margin-left:8px;">Status: ${esc(latest.validation_status)} | Generated: ${esc(latest.created_at)}</span>
+                <pre style="white-space:pre-wrap;font-family:inherit;margin-top:12px;">${esc(latest.summary_text)}</pre>
+                ${latest.warnings && latest.warnings.length ? `<div class="alert info">Warnings: ${esc(latest.warnings.map((w) => w.message).join("; "))}</div>` : ""}
+              </div>`
+            : `<p class="subtitle">No report-level analysis generated yet. Click "Generate Analysis" above.</p>`
+        }
+      </div>
+      ${renderReportFindingsSection("HIGH Findings", detail.high_findings)}
+      ${renderReportFindingsSection("LOW Findings", detail.low_findings)}
+      ${renderReportFindingsSection("Other / Unknown Findings", detail.other_findings)}
+      ${renderReportFindingsSection("NORMAL Findings", detail.normal_findings)}
+    `;
+  }
+
+  el.innerHTML = `
+    <div class="page-header"><h1>AI Report Explanations</h1></div>
+    <div class="alert info">Report-level explanations summarize your complete laboratory report and are grounded in verified values. Not a medical diagnosis.</div>
+    <div class="panel">
+      <h2>Lab Reports</h2>
+      ${
+        reports.length === 0
+          ? `<p class="subtitle">Upload a digital laboratory PDF first to generate report-level analysis.</p>`
+          : `<table><thead><tr><th>Report</th><th>Date</th><th>Tests</th><th>Abnormal</th><th>Status</th><th>Action</th></tr></thead><tbody>
+              ${reports
+                .map(
+                  (r) => `<tr>
+                    <td><strong>${esc(r.report_label)}</strong><br/><span class="stat-label">${esc(r.file_name)}</span></td>
+                    <td>${esc(r.report_date)}</td>
+                    <td>${r.verified_test_count}</td>
+                    <td>${r.abnormal_count} (${r.high_count}H / ${r.low_count}L)</td>
+                    <td>${r.has_explanation ? (r.latest_is_stale ? `<span class="badge stale">Stale</span>` : `<span class="badge NORMAL">Analyzed</span>`) : `<span class="badge UNKNOWN">Not analyzed</span>`}</td>
+                    <td class="row-actions">
+                      <button class="btn small secondary view-analysis-btn" data-id="${r.report_id}">View Report</button>
+                      <button class="btn small primary gen-rep-btn" data-id="${r.report_id}" ${r.is_excluded ? "disabled" : ""}>Analyze</button>
+                    </td>
+                  </tr>`
+                )
+                .join("")}
+            </tbody></table>`
+      }
+    </div>
+    ${detailHtml}
+  `;
+
+  el.querySelectorAll(".view-analysis-btn").forEach((btn) => {
+    btn.onclick = async () => {
+      state.selectedReportId = Number(btn.dataset.id);
+      await renderExplanations(el);
+    };
+  });
+  el.querySelectorAll(".gen-rep-btn").forEach((btn) => {
+    btn.onclick = async () => {
+      const rid = Number(btn.dataset.id);
+      state.selectedReportId = rid;
       btn.disabled = true;
-      btn.textContent = "Generating...";
+      btn.textContent = "Analyzing...";
       try {
-        await apiFetch("/api/v1/explanations/generate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ test_ids: val ? [val] : null }),
-        });
-        showBanner("Explanations generated and validated.", "success");
+        await apiFetch(`/api/v1/explanations/reports/${rid}/generate`, { method: "POST" });
+        showBanner("Report analysis generated and validated.", "success");
         await renderExplanations(el);
       } catch (err) {
         showBanner(err.message, "error");
-      } finally {
         btn.disabled = false;
-        btn.textContent = "Generate Explanations";
-      }
-    };
-  }
-  bindRegenerateButtons(el, () => renderExplanations(el));
-}
-
-function renderExplanationCard(ex) {
-  return `
-    <div class="panel">
-      <div class="page-header" style="margin-bottom:8px;">
-        <div>
-          <strong>${esc(ex.test_name)}</strong>
-          <span class="badge source">${esc(ex.source)}</span>
-          ${ex.is_stale ? `<span class="badge stale">Stale</span>` : ""}
-        </div>
-        ${ex.is_stale ? `<button class="btn small secondary regen-btn" data-test="${esc(ex.test_id)}">Regenerate</button>` : ""}
-      </div>
-      <p>${esc(ex.narrative)}</p>
-      <div class="stat-label">
-        Report Dates: ${esc((ex.report_dates || []).join(", ") || "—")} |
-        Status: ${esc(ex.validation_status)} |
-        Generated: ${esc(ex.created_at)}
-      </div>
-      ${ex.warnings && ex.warnings.length ? `<div class="alert info" style="margin-top:8px;">Warnings: ${esc(ex.warnings.map((w) => w.message).join("; "))}</div>` : ""}
-    </div>
-  `;
-}
-
-function bindRegenerateButtons(el, onDone) {
-  el.querySelectorAll(".regen-btn").forEach((btn) => {
-    btn.onclick = async () => {
-      btn.disabled = true;
-      btn.textContent = "Regenerating...";
-      try {
-        await apiFetch("/api/v1/explanations/generate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ test_ids: [btn.dataset.test] }),
-        });
-        await onDone();
-      } catch (err) {
-        showBanner(err.message, "error");
+        btn.textContent = "Analyze";
       }
     };
   });
@@ -541,37 +578,68 @@ async function renderAnalytics(el) {
 }
 
 async function renderHistory(el) {
-  const tests = await apiFetch("/api/v1/analytics/tests");
-  if (tests.length === 0) {
-    el.innerHTML = `<div class="page-header"><h1>Explanation History</h1></div><div class="panel">No tracked tests available.</div>`;
+  const reports = await apiFetch("/api/v1/explanations/reports");
+  if (reports.length === 0) {
+    el.innerHTML = `<div class="page-header"><h1>Explanation History</h1></div><div class="panel">No reports available yet.</div>`;
     return;
   }
-  const activeTest = state.selectedTestId && tests.some((t) => t.test_id === state.selectedTestId)
-    ? state.selectedTestId
-    : tests[0].test_id;
-  state.selectedTestId = activeTest;
-  const hist = await apiFetch(`/api/v1/explanations/test/${encodeURIComponent(activeTest)}`);
+  const activeId = state.selectedReportId && reports.some((r) => r.report_id === state.selectedReportId)
+    ? state.selectedReportId
+    : reports[0].report_id;
+  state.selectedReportId = activeId;
+  const detail = await apiFetch(`/api/v1/explanations/reports/${activeId}`);
+  const history = detail.explanation_history || [];
+
   el.innerHTML = `
-    <div class="page-header"><h1>Explanation History</h1></div>
+    <div class="page-header"><h1>Report Explanation History</h1></div>
     <div class="filter-bar">
-      <label>Test
-        <select id="hist-test-select">
-          ${tests.map((t) => `<option value="${esc(t.test_id)}" ${t.test_id === activeTest ? "selected" : ""}>${esc(t.test_name)}</option>`).join("")}
+      <label>Select Report
+        <select id="hist-report-select">
+          ${reports.map((r) => `<option value="${r.report_id}" ${r.report_id === activeId ? "selected" : ""}>${esc(r.report_label)} (${esc(r.report_date)})</option>`).join("")}
         </select>
       </label>
-      ${hist.latest_is_stale ? `<button class="btn primary regen-btn" data-test="${esc(activeTest)}">Regenerate Stale Explanation</button>` : ""}
+      ${detail.latest_explanation && detail.latest_explanation.is_stale && !detail.is_excluded ? `<button class="btn primary" id="hist-regen-btn">Regenerate Stale Explanation</button>` : ""}
     </div>
     ${
-      hist.items.length === 0
-        ? `<div class="panel"><p class="subtitle">No historical explanations stored for this test yet.</p></div>`
-        : hist.items.map(renderExplanationCard).join("")
+      history.length === 0
+        ? `<div class="panel"><p class="subtitle">No report-level explanations stored for ${esc(detail.report_label)} yet.</p></div>`
+        : history
+            .map(
+              (ex) => `<div class="panel">
+                <div class="page-header" style="margin-bottom:8px;">
+                  <div>
+                    <strong>${esc(ex.report_label)}</strong>
+                    <span class="badge source">${esc(ex.source)}</span>
+                    ${ex.is_stale ? `<span class="badge stale">Stale</span>` : `<span class="badge NORMAL">Current</span>`}
+                  </div>
+                  <span class="stat-label">${esc(ex.created_at)}</span>
+                </div>
+                <pre style="white-space:pre-wrap;font-family:inherit;">${esc(ex.summary_text)}</pre>
+              </div>`
+            )
+            .join("")
     }
   `;
-  document.getElementById("hist-test-select").onchange = (e) => {
-    state.selectedTestId = e.target.value;
+  document.getElementById("hist-report-select").onchange = (e) => {
+    state.selectedReportId = Number(e.target.value);
     renderHistory(el);
   };
-  bindRegenerateButtons(el, () => renderHistory(el));
+  const regen = document.getElementById("hist-regen-btn");
+  if (regen) {
+    regen.onclick = async () => {
+      regen.disabled = true;
+      regen.textContent = "Regenerating...";
+      try {
+        await apiFetch(`/api/v1/explanations/reports/${activeId}/generate`, { method: "POST" });
+        showBanner("New report explanation version saved.", "success");
+        await renderHistory(el);
+      } catch (err) {
+        showBanner(err.message, "error");
+        regen.disabled = false;
+        regen.textContent = "Regenerate Stale Explanation";
+      }
+    };
+  }
 }
 
 async function renderSettings(el) {
@@ -582,10 +650,30 @@ async function renderSettings(el) {
   el.innerHTML = `
     <div class="page-header"><h1>Settings &amp; Account</h1></div>
     <div class="panel">
-      <h2>Account</h2>
+      <h2>User Profile</h2>
       <p><strong>Name:</strong> ${esc(me.full_name)}</p>
       <p><strong>Email:</strong> ${esc(me.email)}</p>
       <p><strong>User ID:</strong> ${esc(me.id)}</p>
+    </div>
+    <div class="panel">
+      <h2>Data Management</h2>
+      <p class="subtitle">Resetting your LabBuddy data will permanently delete all your uploaded reports, extracted laboratory values, historical memory, AI explanations, and analysis history. This action cannot be undone.</p>
+      <button type="button" id="open-reset-btn" class="btn danger">Reset All My Data</button>
+      <form id="reset-data-form" class="stack hidden" style="margin-top:14px;">
+        <div class="alert error">Resetting your LabBuddy data will permanently delete all your uploaded reports, extracted laboratory values, historical memory, AI explanations, and analysis history. This action cannot be undone.</div>
+        <label style="flex-direction:row;align-items:center;gap:8px;">
+          <input type="checkbox" id="reset-confirm-check" required />
+          I understand this permanently deletes all my LabBuddy workspace data.
+        </label>
+        <label>Type <strong>DELETE MY DATA</strong> to confirm
+          <input type="text" id="reset-phrase-input" required placeholder="DELETE MY DATA" autocomplete="off" />
+        </label>
+        <div class="row-actions">
+          <button type="submit" id="confirm-reset-btn" class="btn danger">Permanently Delete All My Data</button>
+          <button type="button" id="cancel-reset-btn" class="btn secondary">Cancel</button>
+        </div>
+      </form>
+      <div id="reset-feedback" class="hidden" style="margin-top:12px;"></div>
     </div>
     <div class="panel">
       <h2>System Health</h2>
@@ -594,6 +682,48 @@ async function renderSettings(el) {
       <p><strong>AI Explanation Service:</strong> ${health.ai_configured ? "Configured" : "Fallback-only (API key not set)"}</p>
     </div>
   `;
+  const openBtn = document.getElementById("open-reset-btn");
+  const form = document.getElementById("reset-data-form");
+  const cancelBtn = document.getElementById("cancel-reset-btn");
+  const feedback = document.getElementById("reset-feedback");
+
+  openBtn.onclick = () => {
+    form.classList.remove("hidden");
+    openBtn.classList.add("hidden");
+  };
+  cancelBtn.onclick = () => {
+    form.classList.add("hidden");
+    openBtn.classList.remove("hidden");
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const confirmBtn = document.getElementById("confirm-reset-btn");
+    confirmBtn.disabled = true;
+    feedback.classList.add("hidden");
+    try {
+      await apiFetch("/api/v1/user/data", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          confirm: document.getElementById("reset-confirm-check").checked,
+          confirmation_phrase: document.getElementById("reset-phrase-input").value,
+        }),
+      });
+      state.selectedReportId = null;
+      state.selectedTestId = null;
+      feedback.className = "alert success";
+      feedback.textContent = "All LabBuddy workspace data has been deleted. You can now upload new reports.";
+      feedback.classList.remove("hidden");
+      form.classList.add("hidden");
+      openBtn.classList.remove("hidden");
+    } catch (err) {
+      feedback.className = "alert error";
+      feedback.textContent = err.message;
+      feedback.classList.remove("hidden");
+    } finally {
+      confirmBtn.disabled = false;
+    }
+  };
 }
 
 document.getElementById("tab-login").onclick = () => {

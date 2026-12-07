@@ -13,6 +13,7 @@ from api.routes.auth import router as auth_router
 from api.routes.explanations import router as explanations_router
 from api.routes.health import router as health_router
 from api.routes.reports import router as reports_router
+from api.routes.user import router as user_router
 from app.config import AppSettings, get_app_settings
 from app.exceptions import register_exception_handlers
 from app.middleware import RequestLoggingMiddleware
@@ -65,6 +66,7 @@ def create_app(app_settings: AppSettings | None = None) -> FastAPI:
     app.include_router(reports_router)
     app.include_router(explanations_router)
     app.include_router(analytics_router)
+    app.include_router(user_router)
 
     static_dir = Path(__file__).resolve().parent / "static"
     if static_dir.is_dir():
