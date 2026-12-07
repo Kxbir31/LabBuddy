@@ -3,6 +3,7 @@
 import datetime
 import math
 import os
+import sqlite3
 import tempfile
 from pathlib import Path
 
@@ -122,8 +123,19 @@ class ReportAppService:
                 )
             except DuplicateReportError as exc:
                 raise ConflictError(str(exc)) from exc
+            except sqlite3.IntegrityError as exc:
+                raise ConflictError("Duplicate report: this PDF has already been uploaded.") from exc
 
-            rebuild_user_memory(self.repository, user_id)
+            try:
+                rebuild_user_memory(self.repository, user_id)
+            except Exception as exc:
+                try:
+                    self.repository.delete_report(report_id)
+                except Exception:
+                    pass
+                raise ProcessingError(
+                    "Report ingestion failed while updating longitudinal memory. No partial data was retained."
+                ) from exc
             stored = self._get_owned_report(user_id, report_id)
             summary = self._to_report_summary(stored)
             return ReportUploadData(
