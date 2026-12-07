@@ -78,3 +78,18 @@ def test_exception_handlers_return_structured_api_response_without_tracebacks(
     assert body3["error"]["code"] == "internal_error"
     assert "Traceback" not in str(body3)
     assert "sensitive internal trace details" not in str(body3)
+
+
+def test_frontend_index_and_static_assets_served(tmp_path: Path) -> None:
+    """Frontend index.html and static CSS/JS are served without exposing secrets."""
+    client = _make_client(tmp_path)
+    idx = client.get("/")
+    assert idx.status_code == 200
+    assert "LabBuddy" in idx.text
+    assert "GROQ_API_KEY" not in idx.text
+
+    css = client.get("/static/styles.css")
+    assert css.status_code == 200
+    js = client.get("/static/app.js")
+    assert js.status_code == 200
+    assert "groq_api_key" not in js.text

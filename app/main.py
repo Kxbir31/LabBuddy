@@ -5,6 +5,8 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from api.routes.analytics import router as analytics_router
 from api.routes.auth import router as auth_router
@@ -57,6 +59,15 @@ def create_app(app_settings: AppSettings | None = None) -> FastAPI:
     app.include_router(reports_router)
     app.include_router(explanations_router)
     app.include_router(analytics_router)
+
+    static_dir = Path(__file__).resolve().parent / "static"
+    if static_dir.is_dir():
+        app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+
+        @app.get("/", include_in_schema=False)
+        def serve_index() -> FileResponse:
+            return FileResponse(static_dir / "index.html")
+
     return app
 
 

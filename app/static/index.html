@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LabBuddy — Longitudinal Laboratory Analysis</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="auth-screen" class="auth-wrapper">
+    <div class="auth-card">
+      <div class="brand">
+        <h1>LabBuddy</h1>
+        <p class="subtitle">Longitudinal laboratory report analysis &amp; grounded explanations</p>
+      </div>
+      <div class="tabs" role="tablist">
+        <button id="tab-login" class="tab active" type="button">Sign In</button>
+        <button id="tab-register" class="tab" type="button">Create Account</button>
+      </div>
+      <form id="login-form" class="auth-form">
+        <label>Email<input type="email" id="login-email" required autocomplete="email" /></label>
+        <label>Password<input type="password" id="login-password" required minlength="8" autocomplete="current-password" /></label>
+        <button type="submit" class="btn primary">Sign In</button>
+      </form>
+      <form id="register-form" class="auth-form hidden">
+        <label>Full Name<input type="text" id="reg-name" required autocomplete="name" /></label>
+        <label>Email<input type="email" id="reg-email" required autocomplete="email" /></label>
+        <label>Password (min 8 chars)<input type="password" id="reg-password" required minlength="8" autocomplete="new-password" /></label>
+        <button type="submit" class="btn primary">Create Account</button>
+      </form>
+      <div id="auth-error" class="alert error hidden"></div>
+      <p class="disclaimer-note">Informational tool only. Not a medical diagnosis or treatment system.</p>
+    </div>
+  </div>
+
+  <div id="app-shell" class="app-shell hidden">
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <h2>LabBuddy</h2>
+        <span id="user-badge" class="user-badge"></span>
+      </div>
+      <nav class="nav-list" aria-label="Primary">
+        <button class="nav-item active" data-view="dashboard">Dashboard</button>
+        <button class="nav-item" data-view="upload">Upload Report</button>
+        <button class="nav-item" data-view="reports">My Reports</button>
+        <button class="nav-item" data-view="results">Laboratory Results</button>
+        <button class="nav-item" data-view="explanations">AI Explanations</button>
+        <button class="nav-item" data-view="analytics">Historical Analytics</button>
+        <button class="nav-item" data-view="history">Explanation History</button>
+        <button class="nav-item" data-view="settings">Settings</button>
+      </nav>
+      <div class="sidebar-footer">
+        <button id="logout-btn" class="btn secondary full-width" type="button">Sign Out</button>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <div id="global-banner" class="alert hidden"></div>
+
+      <section id="view-dashboard" class="view"></section>
+      <section id="view-upload" class="view hidden"></section>
+      <section id="view-reports" class="view hidden"></section>
+      <section id="view-results" class="view hidden"></section>
+      <section id="view-explanations" class="view hidden"></section>
+      <section id="view-analytics" class="view hidden"></section>
+      <section id="view-history" class="view hidden"></section>
+      <section id="view-settings" class="view hidden"></section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
