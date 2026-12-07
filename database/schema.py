@@ -175,7 +175,7 @@ def initialize_schema(connection: sqlite3.Connection) -> None:
         CREATE_USER_SESSIONS_TABLE,
         CREATE_USER_SESSIONS_INDEX,
     )
-    connection.execute("BEGIN;")
+    connection.execute("BEGIN IMMEDIATE;")
     try:
         for statement in statements:
             connection.execute(statement)
