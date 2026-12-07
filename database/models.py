@@ -145,6 +145,27 @@ class StoredExplanationNote(BaseModel):
     error_category: str | None = None
     model_name: str | None = None
     schema_version: str = "1.0"
+
+
+class StoredUser(BaseModel):
+    """Database record for a registered application user."""
+
+    id: str
+    email: str
+    full_name: str
+    password_hash: str
+    is_active: bool
+    created_at: datetime.datetime
+
+
+class StoredSession(BaseModel):
+    """Database record for an authenticated user session."""
+
+    token_hash: str
+    user_id: str
+    expires_at: datetime.datetime
+    created_at: datetime.datetime
+    revoked_at: datetime.datetime | None = None
     created_at: datetime.datetime
 
 
@@ -164,3 +185,24 @@ class ExplanationNoteCreate(BaseModel):
     error_category: str | None = None
     model_name: str | None = None
     schema_version: str = "1.0"
+
+
+class StoredUser(BaseModel):
+    """Database record for a registered application user."""
+
+    id: str
+    email: str
+    full_name: str
+    password_hash: str
+    is_active: bool
+    created_at: datetime.datetime
+
+
+class StoredSession(BaseModel):
+    """Database record for an authenticated user session."""
+
+    token_hash: str
+    user_id: str
+    expires_at: datetime.datetime
+    created_at: datetime.datetime
+    revoked_at: datetime.datetime | None = None

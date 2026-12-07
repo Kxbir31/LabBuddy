@@ -1,0 +1,55 @@
+"""FastAPI application entry point and factory for LabBuddy."""
+
+import logging
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from api.routes.health import router as health_router
+from app.config import AppSettings, get_app_settings
+from app.exceptions import register_exception_handlers
+from app.middleware import RequestLoggingMiddleware
+from database.repository import ReportRepository
+
+
+def _configure_logging(level_name: str) -> None:
+    """Configure structured root logging once."""
+    level = getattr(logging, level_name.upper(), logging.INFO)
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+    )
+
+
+def create_app(app_settings: AppSettings | None = None) -> FastAPI:
+    """Create and configure the LabBuddy FastAPI application."""
+    settings = app_settings or get_app_settings()
+    _configure_logging(settings.log_level)
+
+    # Ensure database schema exists at startup.
+    ReportRepository(Path(settings.database_path))
+
+    app = FastAPI(
+        title=settings.app_name,
+        version=settings.app_version,
+        docs_url="/api/docs",
+        redoc_url="/api/redoc",
+    )
+    app.dependency_overrides[get_app_settings] = lambda: settings
+
+    app.add_middleware(RequestLoggingMiddleware)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    register_exception_handlers(app)
+
+    app.include_router(health_router)
+    return app
+
+
+app = create_app()

@@ -135,6 +135,31 @@ CREATE TABLE IF NOT EXISTS analysis_notes (
 );
 """
 
+CREATE_USERS_TABLE = """
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    full_name TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    created_at TEXT NOT NULL
+);
+"""
+
+CREATE_USER_SESSIONS_TABLE = """
+CREATE TABLE IF NOT EXISTS user_sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    revoked_at TEXT
+);
+"""
+
+CREATE_USER_SESSIONS_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id ON user_sessions(user_id);"
+)
+
 
 def initialize_schema(connection: sqlite3.Connection) -> None:
     """Create all tables, indexes, and triggers, and record schema version."""
@@ -146,6 +171,9 @@ def initialize_schema(connection: sqlite3.Connection) -> None:
         CREATE_CHANGE_LOG_TABLE,
         CREATE_TEST_PROFILES_TABLE,
         CREATE_ANALYSIS_NOTES_TABLE,
+        CREATE_USERS_TABLE,
+        CREATE_USER_SESSIONS_TABLE,
+        CREATE_USER_SESSIONS_INDEX,
     )
     with connection:
         for statement in statements:

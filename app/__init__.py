@@ -1,0 +1,1 @@
+"""LabBuddy FastAPI application package."""

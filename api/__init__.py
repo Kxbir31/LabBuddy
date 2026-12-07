@@ -1,0 +1,1 @@
+"""LabBuddy API package."""
