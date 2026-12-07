@@ -103,3 +103,103 @@ class ReportExplanationContext(BaseModel):
 
     user_id: str
     tests: list[TestExplanationContext] = Field(default_factory=list)
+
+
+class CurrentReportFindingContext(BaseModel):
+    """Verified laboratory measurement belonging to the target report."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    test_id: str
+    test_name: str
+    measured_value: float | None
+    normalized_value: float | None
+    unit: str
+    normalized_unit: str | None
+    reference_range: str
+    result_status: ResultStatus
+    lab_flag: str
+    parse_status: str
+
+
+class ReportAnalysisContext(BaseModel):
+    """Structured report-level context separating current facts, history, and derived memory."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: str
+    report_id: int
+    report_label: str
+    report_date: datetime.date
+    lab_name: str | None = None
+    file_name: str
+    current_findings: list[CurrentReportFindingContext] = Field(default_factory=list)
+    test_contexts: list[TestExplanationContext] = Field(default_factory=list)
+
+
+class AbnormalFindingExplanation(BaseModel):
+    """Structured abnormal (HIGH/LOW) finding inside a report-level explanation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    test_id: str
+    test_name: str
+    measured_value: float | None
+    unit: str
+    reference_range: str
+    observed_status: ResultStatus
+    explanation: str
+
+    @field_validator("explanation")
+    @classmethod
+    def _non_blank_explanation(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Abnormal finding explanation must not be blank.")
+        return cleaned
+
+
+class HistoricalComparisonSummary(BaseModel):
+    """Verified historical comparison for one test in the report."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    test_id: str
+    test_name: str
+    previous_value: float | None
+    current_value: float | None
+    previous_date: datetime.date
+    current_date: datetime.date
+    unit: str | None
+    direction_of_change: str
+    comparable: bool = True
+
+
+class ReportExplanationResponse(BaseModel):
+    """Strict structured response representing one comprehensive report-level explanation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    overall_summary: str
+    abnormal_findings: list[AbnormalFindingExplanation] = Field(default_factory=list)
+    normal_findings_summary: str
+    historical_comparisons: list[HistoricalComparisonSummary] = Field(default_factory=list)
+    important_observations: str
+    missing_information: list[str] = Field(default_factory=list)
+    conclusion: str
+    warnings: list[str] = Field(default_factory=list)
+    disclaimer: str
+
+    @field_validator(
+        "overall_summary",
+        "normal_findings_summary",
+        "important_observations",
+        "conclusion",
+        "disclaimer",
+    )
+    @classmethod
+    def _non_blank_section(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Report explanation section must not be blank.")
+        return cleaned

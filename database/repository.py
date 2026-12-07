@@ -910,6 +910,18 @@ class ReportRepository:
                     raise ReportNotFoundError(
                         "Report explanation references an unknown or unauthorized report."
                     )
+                existing_latest = connection.execute(
+                    "SELECT id, context_fingerprint, source FROM report_explanations "
+                    "WHERE user_id = ? AND report_id = ? ORDER BY id DESC LIMIT 1;",
+                    (user_id, note.report_id),
+                ).fetchone()
+                if (
+                    existing_latest is not None
+                    and existing_latest["context_fingerprint"] == note.context_fingerprint
+                    and existing_latest["source"] == note.source
+                ):
+                    connection.commit()
+                    return int(existing_latest["id"])
                 cursor = connection.execute(
                     "INSERT INTO report_explanations ("
                     "user_id, report_id, report_label, summary_text, source, retried, "
@@ -961,27 +973,59 @@ class ReportRepository:
                 "ORDER BY re.id DESC;",
                 (user_id, user_id, report_id),
             ).fetchall()
-            items: list[StoredReportExplanation] = []
-            for row in rows:
-                items.append(
-                    StoredReportExplanation(
-                        id=row["id"],
-                        report_id=row["report_id"],
-                        user_id=row["user_id"],
-                        report_label=row["report_label"],
-                        summary_text=row["summary_text"],
-                        source=row["source"],
-                        retried=bool(row["retried"]),
-                        validation_status=row["validation_status"],
-                        warnings=json.loads(row["warnings_json"]),
-                        findings=json.loads(row["findings_json"]),
-                        report_ids=json.loads(row["report_ids_json"]),
-                        context_fingerprint=row["context_fingerprint"],
-                        model_name=row["model_name"],
-                        schema_version=row["schema_version"],
-                        created_at=datetime.datetime.fromisoformat(row["created_at"]),
-                    )
-                )
-            return items
+            return [_row_to_report_explanation(row) for row in rows]
         finally:
             connection.close()
+
+    def get_report_explanation(
+        self, user_id: str, explanation_id: int
+    ) -> StoredReportExplanation | None:
+        """Return one report-level explanation by id if owned by user_id, else None."""
+        connection = open_connection(self.db_path)
+        try:
+            row = connection.execute(
+                "SELECT re.* FROM report_explanations re "
+                "JOIN reports rp ON rp.id = re.report_id "
+                "WHERE rp.user_id = ? AND re.user_id = ? AND re.id = ?;",
+                (user_id, user_id, explanation_id),
+            ).fetchone()
+            return _row_to_report_explanation(row) if row is not None else None
+        finally:
+            connection.close()
+
+    def get_report_explanations_for_user(
+        self, user_id: str
+    ) -> list[StoredReportExplanation]:
+        """Return all report-level explanations owned by user_id (newest first)."""
+        connection = open_connection(self.db_path)
+        try:
+            rows = connection.execute(
+                "SELECT re.* FROM report_explanations re "
+                "JOIN reports rp ON rp.id = re.report_id "
+                "WHERE rp.user_id = ? AND re.user_id = ? "
+                "ORDER BY re.id DESC;",
+                (user_id, user_id),
+            ).fetchall()
+            return [_row_to_report_explanation(row) for row in rows]
+        finally:
+            connection.close()
+
+
+def _row_to_report_explanation(row: sqlite3.Row) -> StoredReportExplanation:
+    return StoredReportExplanation(
+        id=row["id"],
+        report_id=row["report_id"],
+        user_id=row["user_id"],
+        report_label=row["report_label"],
+        summary_text=row["summary_text"],
+        source=row["source"],
+        retried=bool(row["retried"]),
+        validation_status=row["validation_status"],
+        warnings=json.loads(row["warnings_json"]),
+        findings=json.loads(row["findings_json"]),
+        report_ids=json.loads(row["report_ids_json"]),
+        context_fingerprint=row["context_fingerprint"],
+        model_name=row["model_name"],
+        schema_version=row["schema_version"],
+        created_at=datetime.datetime.fromisoformat(row["created_at"]),
+    )
