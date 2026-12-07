@@ -11,6 +11,7 @@ from config.settings import Settings, get_settings
 from database.models import StoredUser
 from database.repository import ReportRepository
 from services.application.auth_service import AuthService
+from services.application.explanation_app_service import ExplanationAppService
 from services.application.report_service import ReportAppService
 
 _bearer_scheme = HTTPBearer(auto_error=False)
@@ -64,3 +65,11 @@ def get_report_app_service(
         ai_settings=ai_settings,
         max_upload_size_mb=app_settings.max_upload_size_mb,
     )
+
+
+def get_explanation_app_service(
+    repository: ReportRepository = Depends(get_repository),
+    ai_settings: Settings = Depends(get_ai_settings),
+) -> ExplanationAppService:
+    """Provide ExplanationAppService wrapping Phase 5 explanation generation."""
+    return ExplanationAppService(repository=repository, ai_settings=ai_settings)

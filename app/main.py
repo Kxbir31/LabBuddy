@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from api.routes.auth import router as auth_router
+from api.routes.explanations import router as explanations_router
 from api.routes.health import router as health_router
 from api.routes.reports import router as reports_router
 from app.config import AppSettings, get_app_settings
@@ -53,6 +54,7 @@ def create_app(app_settings: AppSettings | None = None) -> FastAPI:
     app.include_router(health_router)
     app.include_router(auth_router)
     app.include_router(reports_router)
+    app.include_router(explanations_router)
     return app
 
 

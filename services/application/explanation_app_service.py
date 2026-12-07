@@ -79,7 +79,7 @@ class ExplanationAppService:
 
         return GenerateExplanationsData(
             generated=views,
-            pipeline_status=outcome.pipeline_result.validation.status.value,
+            pipeline_status=outcome.pipeline_result.source.value,
             disclaimer=MEDICAL_DISCLAIMER,
         )
 
