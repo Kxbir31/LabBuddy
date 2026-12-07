@@ -14,8 +14,10 @@ from database.models import (
     DateSource,
     ExplanationNoteCreate,
     HistoryPoint,
+    ReportExplanationCreate,
     StoredExplanationNote,
     StoredReport,
+    StoredReportExplanation,
     StoredResult,
     StoredSession,
     StoredUser,
@@ -462,15 +464,32 @@ class ReportRepository:
         finally:
             connection.close()
 
-    def delete_all_user_data(self, user_id: str) -> None:
-        """Delete all reports (with cascades) and test_profiles for a user."""
+    def delete_all_user_data(
+        self, user_id: str, *, keep_token_hash: str | None = None
+    ) -> None:
+        """Atomically delete all user reports, results, derived memory, and explanations."""
         connection = open_connection(self.db_path)
         try:
-            with connection:
+            connection.execute("BEGIN IMMEDIATE;")
+            try:
+                connection.execute(
+                    "DELETE FROM report_explanations WHERE user_id = ?;", (user_id,)
+                )
                 connection.execute("DELETE FROM reports WHERE user_id = ?;", (user_id,))
                 connection.execute(
                     "DELETE FROM test_profiles WHERE user_id = ?;", (user_id,)
                 )
+                if keep_token_hash is not None:
+                    revoked_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                    connection.execute(
+                        "UPDATE user_sessions SET revoked_at = ? "
+                        "WHERE user_id = ? AND token_hash != ? AND revoked_at IS NULL;",
+                        (revoked_at, user_id, keep_token_hash),
+                    )
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
         finally:
             connection.close()
 
@@ -867,5 +886,102 @@ class ReportRepository:
                     (revoked_at, token_hash),
                 )
                 return cursor.rowcount > 0
+        finally:
+            connection.close()
+
+    def save_report_explanation(
+        self, user_id: str, note: ReportExplanationCreate
+    ) -> int:
+        """Persist a report-level explanation after verifying ownership of all report IDs."""
+        if note.user_id != user_id:
+            raise ValueError("Report explanation user_id mismatch.")
+        created_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        owned_check_ids = sorted({note.report_id, *note.report_ids})
+        connection = open_connection(self.db_path)
+        try:
+            connection.execute("BEGIN IMMEDIATE;")
+            try:
+                placeholders = ", ".join("?" for _ in owned_check_ids)
+                owned_rows = connection.execute(
+                    f"SELECT id FROM reports WHERE user_id = ? AND id IN ({placeholders});",
+                    (user_id, *owned_check_ids),
+                ).fetchall()
+                if len({row["id"] for row in owned_rows}) != len(owned_check_ids):
+                    raise ReportNotFoundError(
+                        "Report explanation references an unknown or unauthorized report."
+                    )
+                cursor = connection.execute(
+                    "INSERT INTO report_explanations ("
+                    "user_id, report_id, report_label, summary_text, source, retried, "
+                    "validation_status, warnings_json, findings_json, report_ids_json, "
+                    "context_fingerprint, model_name, schema_version, created_at"
+                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
+                    (
+                        user_id,
+                        note.report_id,
+                        note.report_label,
+                        note.summary_text,
+                        note.source,
+                        int(note.retried),
+                        note.validation_status,
+                        json.dumps(note.warnings),
+                        json.dumps(note.findings),
+                        json.dumps(note.report_ids),
+                        note.context_fingerprint,
+                        note.model_name,
+                        note.schema_version,
+                        created_at,
+                    ),
+                )
+                connection.commit()
+                return int(cursor.lastrowid)
+            except Exception:
+                connection.rollback()
+                raise
+        finally:
+            connection.close()
+
+    def get_latest_report_explanation(
+        self, user_id: str, report_id: int
+    ) -> StoredReportExplanation | None:
+        """Return the most recent report-level explanation for (user_id, report_id)."""
+        history = self.get_report_explanation_history(user_id, report_id)
+        return history[0] if history else None
+
+    def get_report_explanation_history(
+        self, user_id: str, report_id: int
+    ) -> list[StoredReportExplanation]:
+        """Return all report-level explanation versions (newest first) for (user_id, report_id)."""
+        connection = open_connection(self.db_path)
+        try:
+            rows = connection.execute(
+                "SELECT re.* FROM report_explanations re "
+                "JOIN reports rp ON rp.id = re.report_id "
+                "WHERE rp.user_id = ? AND re.user_id = ? AND re.report_id = ? "
+                "ORDER BY re.id DESC;",
+                (user_id, user_id, report_id),
+            ).fetchall()
+            items: list[StoredReportExplanation] = []
+            for row in rows:
+                items.append(
+                    StoredReportExplanation(
+                        id=row["id"],
+                        report_id=row["report_id"],
+                        user_id=row["user_id"],
+                        report_label=row["report_label"],
+                        summary_text=row["summary_text"],
+                        source=row["source"],
+                        retried=bool(row["retried"]),
+                        validation_status=row["validation_status"],
+                        warnings=json.loads(row["warnings_json"]),
+                        findings=json.loads(row["findings_json"]),
+                        report_ids=json.loads(row["report_ids_json"]),
+                        context_fingerprint=row["context_fingerprint"],
+                        model_name=row["model_name"],
+                        schema_version=row["schema_version"],
+                        created_at=datetime.datetime.fromisoformat(row["created_at"]),
+                    )
+                )
+            return items
         finally:
             connection.close()

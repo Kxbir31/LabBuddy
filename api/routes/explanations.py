@@ -9,6 +9,9 @@ from api.schemas.explanations import (
     ExplanationNoteView,
     GenerateExplanationsData,
     GenerateExplanationsRequest,
+    ReportAnalysisDetailData,
+    ReportExplanationListItem,
+    ReportExplanationView,
 )
 from app.dependencies import get_current_user, get_explanation_app_service
 from database.models import StoredUser
@@ -53,6 +56,48 @@ def list_explanations(
         source=source,
     )
     return ApiResponse[ExplanationListData](success=True, data=data)
+
+
+@router.get("/reports", response_model=ApiResponse[list[ReportExplanationListItem]])
+def list_report_explanations(
+    current_user: StoredUser = Depends(get_current_user),
+    service: ExplanationAppService = Depends(get_explanation_app_service),
+) -> ApiResponse[list[ReportExplanationListItem]]:
+    """List all owned reports with report-level explanation availability and counts."""
+    data = service.list_report_summaries(current_user.id)
+    return ApiResponse[list[ReportExplanationListItem]](success=True, data=data)
+
+
+@router.get("/reports/{report_id}", response_model=ApiResponse[ReportAnalysisDetailData])
+def get_report_analysis(
+    report_id: int,
+    current_user: StoredUser = Depends(get_current_user),
+    service: ExplanationAppService = Depends(get_explanation_app_service),
+) -> ApiResponse[ReportAnalysisDetailData]:
+    """Return complete report-level findings, latest explanation, and explanation history."""
+    data = service.get_report_analysis(user_id=current_user.id, report_id=report_id)
+    return ApiResponse[ReportAnalysisDetailData](success=True, data=data)
+
+
+@router.post(
+    "/reports/{report_id}/generate",
+    response_model=ApiResponse[ReportExplanationView],
+)
+def generate_report_explanation(
+    report_id: int,
+    current_user: StoredUser = Depends(get_current_user),
+    service: ExplanationAppService = Depends(get_explanation_app_service),
+) -> ApiResponse[ReportExplanationView]:
+    """Generate, validate, and persist a comprehensive report-level explanation."""
+    data = service.generate_report_explanation(
+        user_id=current_user.id,
+        report_id=report_id,
+    )
+    return ApiResponse[ReportExplanationView](
+        success=True,
+        data=data,
+        message="Report analysis generated successfully.",
+    )
 
 
 @router.get("/test/{test_id}", response_model=ApiResponse[ExplanationHistoryData])
