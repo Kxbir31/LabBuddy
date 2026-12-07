@@ -566,10 +566,13 @@ class ExplanationAppService:
         comparisons: list[str] = []
         for tc in context.tests:
             if tc.transitions:
+                obs_dates = {o.report_id: o.report_date.isoformat() for o in tc.observations}
                 tr = tc.transitions[-1]
+                prev_dt = obs_dates.get(tr.previous_report_id, f"report #{tr.previous_report_id}")
+                curr_dt = obs_dates.get(tr.report_id, f"report #{tr.report_id}")
                 comparisons.append(
-                    f"- {tc.display_name}: previous {tr.previous_value_canonical} ({tr.previous_report_date.isoformat()}) -> "
-                    f"latest {tr.current_value_canonical} ({tr.current_report_date.isoformat()}), "
+                    f"- {tc.display_name}: previous {tr.previous_value_canonical} ({prev_dt}) -> "
+                    f"latest {tr.current_value_canonical} ({curr_dt}), "
                     f"transition={tr.label}, range_differs={tr.range_differs}."
                 )
         if comparisons:
