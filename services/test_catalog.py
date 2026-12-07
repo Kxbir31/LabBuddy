@@ -105,6 +105,9 @@ def match_unit(unit_text: str, entry: CatalogEntry) -> UnitMatch | None:
     return None
 
 
+TRAILING_FLAG_TOKENS = frozenset({"h", "l", "hh", "ll"})
+
+
 def find_catalog_matches(
     name: str, unit_text: str, catalog: list[CatalogEntry]
 ) -> list[CatalogEntry]:
@@ -113,11 +116,18 @@ def find_catalog_matches(
     if not target_name:
         return []
 
-    name_matches: list[CatalogEntry] = []
-    for entry in catalog:
-        normalized_aliases = [normalize_test_name(alias) for alias in entry.aliases]
-        if target_name in normalized_aliases:
-            name_matches.append(entry)
+    def _match_aliases(candidate_name: str) -> list[CatalogEntry]:
+        return [
+            entry
+            for entry in catalog
+            if candidate_name in (normalize_test_name(alias) for alias in entry.aliases)
+        ]
+
+    name_matches = _match_aliases(target_name)
+    if not name_matches:
+        tokens = target_name.split()
+        if len(tokens) > 1 and tokens[-1] in TRAILING_FLAG_TOKENS:
+            name_matches = _match_aliases(" ".join(tokens[:-1]))
 
     if len(name_matches) <= 1 or not unit_text.strip():
         return name_matches

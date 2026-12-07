@@ -388,6 +388,33 @@ class ReportRepository:
         finally:
             connection.close()
 
+    def get_verified_results_for_report(
+        self,
+        user_id: str,
+        report_id: int,
+        include_excluded: bool = False,
+    ) -> list[StoredResult]:
+        """Return all VERIFIED results for an owned report regardless of profile/history."""
+        report = self.get_report(report_id)
+        if report.user_id != user_id:
+            raise ReportNotFoundError(f"Report #{report_id} not found.")
+        if report.is_excluded and not include_excluded:
+            return []
+
+        connection = open_connection(self.db_path)
+        try:
+            rows = connection.execute(
+                "SELECT rs.* FROM results rs "
+                "JOIN reports rp ON rp.id = rs.report_id "
+                "WHERE rp.user_id = ? AND rs.report_id = ? "
+                "AND rs.parse_status = 'VERIFIED' "
+                "ORDER BY rs.source_page ASC, rs.source_position ASC;",
+                (user_id, report_id),
+            ).fetchall()
+            return [_row_to_result(row) for row in rows]
+        finally:
+            connection.close()
+
     def get_test_history(
         self,
         user_id: str,

@@ -228,6 +228,29 @@
       "plausible_max": 45.0
     },
     {
+      "test_id": "CBC_RDW_SD",
+      "canonical_name": "RDW-SD",
+      "category": "CBC",
+      "aliases": [
+        "rdw sd",
+        "rdw-sd",
+        "red cell distribution width sd"
+      ],
+      "canonical_unit": "fL",
+      "unit_aliases": [
+        {
+          "text": "fL",
+          "factor": 1.0
+        },
+        {
+          "text": "fl",
+          "factor": 1.0
+        }
+      ],
+      "plausible_min": 20.0,
+      "plausible_max": 100.0
+    },
+    {
       "test_id": "CBC_WBC",
       "canonical_name": "Total WBC Count",
       "category": "CBC",
