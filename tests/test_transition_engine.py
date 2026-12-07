@@ -76,8 +76,12 @@ def test_build_transition_all_labels(
 
 def test_build_transition_negative_and_zero_previous_and_range_differs() -> None:
     """Negative change, zero previous value, and range differences compute accurately."""
-    prev = _point(1, ResultStatus.LOW, value_canonical=11.5, ref_low=12.0, ref_high=16.0)
-    curr = _point(2, ResultStatus.NORMAL, value_canonical=11.5, ref_low=11.0, ref_high=15.0)
+    prev = _point(
+        1, ResultStatus.LOW, value_canonical=11.5, ref_low=12.0, ref_high=16.0
+    )
+    curr = _point(
+        2, ResultStatus.NORMAL, value_canonical=11.5, ref_low=11.0, ref_high=15.0
+    )
     t_range = build_transition(prev, curr)
     assert t_range is not None
     assert t_range.label == "returned_to_normal"
@@ -97,4 +101,7 @@ def test_build_transition_returns_none_for_incomparable() -> None:
     prev = _point(1, ResultStatus.NORMAL, value_canonical=None)
     curr = _point(2, ResultStatus.NORMAL, value_canonical=14.0)
     assert build_transition(prev, curr) is None
-    assert build_transition(_point(1, ResultStatus.NORMAL, unit_normalized=None), curr) is None
+    assert (
+        build_transition(_point(1, ResultStatus.NORMAL, unit_normalized=None), curr)
+        is None
+    )

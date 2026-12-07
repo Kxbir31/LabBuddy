@@ -45,7 +45,9 @@ def test_state_propagates_between_function_nodes() -> None:
 @pytest.mark.skipif(not HAS_GROQ_KEY, reason=SKIP_REASON)
 def test_live_groq_plain_reply() -> None:
     """Verify a live Groq plain-text reply populates state."""
-    final_state = asyncio.run(run_workflow(build_plain_workflow(PRIMARY_MODEL), "Say hi."))
+    final_state = asyncio.run(
+        run_workflow(build_plain_workflow(PRIMARY_MODEL), "Say hi.")
+    )
     assert final_state.get("agent_reply")
     assert final_state.get("verified_topic") == "hemoglobin"
 

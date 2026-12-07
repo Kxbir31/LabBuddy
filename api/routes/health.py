@@ -60,7 +60,9 @@ def _build_health_response(
         success=False,
         data=health_data,
         message="Database dependency is unavailable.",
-        error=ApiError(code="database_unavailable", detail="Database connectivity check failed."),
+        error=ApiError(
+            code="database_unavailable", detail="Database connectivity check failed."
+        ),
     )
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

@@ -68,7 +68,9 @@ def list_report_explanations(
     return ApiResponse[list[ReportExplanationListItem]](success=True, data=data)
 
 
-@router.get("/reports/{report_id}", response_model=ApiResponse[ReportAnalysisDetailData])
+@router.get(
+    "/reports/{report_id}", response_model=ApiResponse[ReportAnalysisDetailData]
+)
 def get_report_analysis(
     report_id: int,
     current_user: StoredUser = Depends(get_current_user),

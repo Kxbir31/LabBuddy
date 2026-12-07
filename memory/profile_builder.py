@@ -58,9 +58,7 @@ def build_test_profile(
     """Build a TestProfile from verified chronological history for test_id."""
     usable = _filter_usable_history(test_id, history)
     if not usable:
-        raise ValueError(
-            f"Cannot build test profile for {test_id}: history is empty."
-        )
+        raise ValueError(f"Cannot build test profile for {test_id}: history is empty.")
 
     abnormal_points = [point for point in usable if point.status in ABNORMAL_STATUSES]
     streak_length = _compute_streak_length(usable)

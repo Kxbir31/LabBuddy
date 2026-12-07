@@ -67,7 +67,9 @@ def hash_session_token(token: str) -> str:
 class AuthService:
     """Handles registration, login, token verification, and logout."""
 
-    def __init__(self, repository: ReportRepository, session_ttl_hours: int = 24) -> None:
+    def __init__(
+        self, repository: ReportRepository, session_ttl_hours: int = 24
+    ) -> None:
         self.repository = repository
         self.session_ttl_hours = session_ttl_hours
 
@@ -102,11 +104,17 @@ class AuthService:
         token, expires_at = self._issue_session(user.id)
         return user, token, expires_at
 
-    def login(self, email: str, password: str) -> tuple[StoredUser, str, datetime.datetime]:
+    def login(
+        self, email: str, password: str
+    ) -> tuple[StoredUser, str, datetime.datetime]:
         """Authenticate user credentials and issue a fresh session token."""
         normalized_email = email.strip().lower()
         user = self.repository.get_user_by_email(normalized_email)
-        if user is None or not user.is_active or not verify_password(password, user.password_hash):
+        if (
+            user is None
+            or not user.is_active
+            or not verify_password(password, user.password_hash)
+        ):
             raise AuthenticationError("Invalid email or password.")
         token, expires_at = self._issue_session(user.id)
         return user, token, expires_at
@@ -116,7 +124,9 @@ class AuthService:
         if not token or not token.strip():
             raise AuthenticationError("Authentication credentials were not provided.")
         now = datetime.datetime.now(datetime.timezone.utc)
-        session = self.repository.get_active_session(hash_session_token(token.strip()), now)
+        session = self.repository.get_active_session(
+            hash_session_token(token.strip()), now
+        )
         if session is None:
             raise AuthenticationError("Invalid or expired session token.")
         user = self.repository.get_user_by_id(session.user_id)

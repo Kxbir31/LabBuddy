@@ -11,10 +11,10 @@ from database.models import DateSource
 from memory.memory_service import rebuild_user_memory
 from services.result_schemas import (
     ExtractionMethod,
-    ParseOutcome,
-    ParseStatus,
     ParsedRange,
     ParsedResult,
+    ParseOutcome,
+    ParseStatus,
     RangeType,
     ResultStatus,
     SourceInfo,
@@ -83,7 +83,9 @@ def test_excluded_deleted_unverified_and_unrelated_tests_do_not_contaminate_anal
     tmp_path: Path,
 ) -> None:
     """Excluded, deleted, unverified, and unrelated tests never pollute test analytics."""
-    app = create_app(AppSettings(database_path=str(tmp_path / "an_int.db"), environment="test"))
+    app = create_app(
+        AppSettings(database_path=str(tmp_path / "an_int.db"), environment="test")
+    )
     client = TestClient(app, raise_server_exceptions=False)
     reg = client.post(
         "/api/v1/auth/register",
@@ -93,30 +95,88 @@ def test_excluded_deleted_unverified_and_unrelated_tests_do_not_contaminate_anal
     uid = reg.json()["data"]["user"]["id"]
     headers = {"Authorization": f"Bearer {tok}"}
 
-    r1 = _save_result(client, uid, "h1", datetime.date(2026, 1, 1), "CBC_HEMOGLOBIN", 14.0, ResultStatus.NORMAL)
-    r2 = _save_result(client, uid, "h2", datetime.date(2026, 1, 15), "CBC_HEMOGLOBIN", 15.0, ResultStatus.NORMAL)
-    _save_result(client, uid, "h3", datetime.date(2026, 2, 1), "CBC_HEMOGLOBIN", 99.0, ResultStatus.HIGH, parse_status=ParseStatus.NEEDS_REVIEW)
-    _save_result(client, uid, "h4", datetime.date(2026, 2, 10), "CBC_WBC", 7.0, ResultStatus.NORMAL, low=4.0, high=11.0)
-    r5 = _save_result(client, uid, "h5", datetime.date(2026, 2, 20), "CBC_HEMOGLOBIN", 12.0, ResultStatus.LOW)
+    r1 = _save_result(
+        client,
+        uid,
+        "h1",
+        datetime.date(2026, 1, 1),
+        "CBC_HEMOGLOBIN",
+        14.0,
+        ResultStatus.NORMAL,
+    )
+    r2 = _save_result(
+        client,
+        uid,
+        "h2",
+        datetime.date(2026, 1, 15),
+        "CBC_HEMOGLOBIN",
+        15.0,
+        ResultStatus.NORMAL,
+    )
+    _save_result(
+        client,
+        uid,
+        "h3",
+        datetime.date(2026, 2, 1),
+        "CBC_HEMOGLOBIN",
+        99.0,
+        ResultStatus.HIGH,
+        parse_status=ParseStatus.NEEDS_REVIEW,
+    )
+    _save_result(
+        client,
+        uid,
+        "h4",
+        datetime.date(2026, 2, 10),
+        "CBC_WBC",
+        7.0,
+        ResultStatus.NORMAL,
+        low=4.0,
+        high=11.0,
+    )
+    r5 = _save_result(
+        client,
+        uid,
+        "h5",
+        datetime.date(2026, 2, 20),
+        "CBC_HEMOGLOBIN",
+        12.0,
+        ResultStatus.LOW,
+    )
 
     # Exclude r2 and delete r5 -> only r1 remains in Hemoglobin analytics.
-    assert client.patch(f"/api/v1/reports/{r2}/exclude", headers=headers, json={"excluded": True}).status_code == 200
+    assert (
+        client.patch(
+            f"/api/v1/reports/{r2}/exclude", headers=headers, json={"excluded": True}
+        ).status_code
+        == 200
+    )
     assert client.delete(f"/api/v1/reports/{r5}", headers=headers).status_code == 200
 
-    an = client.get("/api/v1/analytics/tests/CBC_HEMOGLOBIN", headers=headers).json()["data"]
+    an = client.get("/api/v1/analytics/tests/CBC_HEMOGLOBIN", headers=headers).json()[
+        "data"
+    ]
     assert len(an["measurements"]) == 1
     assert an["measurements"][0]["report_id"] == r1
     assert an["measurements"][0]["value"] == 14.0
     assert an["missing_history"] is True
 
 
-def test_unknown_status_with_missing_range_is_never_marked_normal(tmp_path: Path) -> None:
+def test_unknown_status_with_missing_range_is_never_marked_normal(
+    tmp_path: Path,
+) -> None:
     """UNKNOWN results with missing reference ranges stay UNKNOWN and never enter abnormal list."""
-    app = create_app(AppSettings(database_path=str(tmp_path / "unk.db"), environment="test"))
+    app = create_app(
+        AppSettings(database_path=str(tmp_path / "unk.db"), environment="test")
+    )
     client = TestClient(app, raise_server_exceptions=False)
     reg = client.post(
         "/api/v1/auth/register",
-        json={"email": "unk@example.com", "password": "Password123!", "full_name": "Unk"},
+        json={
+            "email": "unk@example.com",
+            "password": "Password123!",
+            "full_name": "Unk",
+        },
     )
     tok = reg.json()["data"]["access_token"]
     uid = reg.json()["data"]["user"]["id"]

@@ -32,9 +32,7 @@ def validate_pdf_path(file_path: Path, max_size_mb: int) -> None:
     if file_size == 0:
         raise NotAPdfError(f"PDF file is empty: {file_path.name}")
     if file_size > max_size_mb * BYTES_PER_MEGABYTE:
-        raise NotAPdfError(
-            f"PDF exceeds {max_size_mb} MB limit: {file_path.name}"
-        )
+        raise NotAPdfError(f"PDF exceeds {max_size_mb} MB limit: {file_path.name}")
 
     with file_path.open("rb") as handle:
         header = handle.read(len(PDF_MAGIC_BYTES))

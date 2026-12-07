@@ -162,7 +162,9 @@ class AnalyticsService:
         """Compute longitudinal measurements, comparisons, and profile for one test."""
         full_history = self.repository.get_user_test_history(user_id, test_id)
         if not full_history:
-            raise ResourceNotFoundError(f"No verified history found for test '{test_id}'.")
+            raise ResourceNotFoundError(
+                f"No verified history found for test '{test_id}'."
+            )
 
         filtered = [
             p
@@ -177,7 +179,9 @@ class AnalyticsService:
 
         for idx, pt in enumerate(filtered):
             days_since = (
-                (pt.report_date - filtered[idx - 1].report_date).days if idx > 0 else None
+                (pt.report_date - filtered[idx - 1].report_date).days
+                if idx > 0
+                else None
             )
             if days_since is not None:
                 intervals.append(days_since)

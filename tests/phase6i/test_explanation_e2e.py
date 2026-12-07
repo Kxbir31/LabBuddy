@@ -27,7 +27,9 @@ def _build_digital_pdf(lines: list[str]) -> bytes:
 
 
 def _setup_with_report(tmp_path: Path) -> tuple[TestClient, dict[str, str]]:
-    settings = AppSettings(database_path=str(tmp_path / "exp_e2e.db"), environment="test")
+    settings = AppSettings(
+        database_path=str(tmp_path / "exp_e2e.db"), environment="test"
+    )
     app = create_app(settings)
     app.dependency_overrides[get_ai_settings] = lambda: Settings(
         _env_file=None, groq_api_key="gsk_secret_should_never_leak"
@@ -35,7 +37,11 @@ def _setup_with_report(tmp_path: Path) -> tuple[TestClient, dict[str, str]]:
     client = TestClient(app, raise_server_exceptions=False)
     reg = client.post(
         "/api/v1/auth/register",
-        json={"email": "pe@example.com", "password": "Password123!", "full_name": "PE User"},
+        json={
+            "email": "pe@example.com",
+            "password": "Password123!",
+            "full_name": "PE User",
+        },
     )
     headers = {"Authorization": f"Bearer {reg.json()['data']['access_token']}"}
     pdf = _build_digital_pdf(
@@ -158,12 +164,18 @@ def test_db_persistence_failure_and_empty_context_return_422_safely(
 ) -> None:
     """DB persistence failure and missing test context return safe 422 errors."""
     # Missing test context (no reports uploaded)
-    settings = AppSettings(database_path=str(tmp_path / "empty_ctx.db"), environment="test")
+    settings = AppSettings(
+        database_path=str(tmp_path / "empty_ctx.db"), environment="test"
+    )
     app = create_app(settings)
     client = TestClient(app, raise_server_exceptions=False)
     reg = client.post(
         "/api/v1/auth/register",
-        json={"email": "noc@example.com", "password": "Password123!", "full_name": "NoCtx"},
+        json={
+            "email": "noc@example.com",
+            "password": "Password123!",
+            "full_name": "NoCtx",
+        },
     )
     h_empty = {"Authorization": f"Bearer {reg.json()['data']['access_token']}"}
     r_empty = client.post("/api/v1/explanations/generate", headers=h_empty, json={})

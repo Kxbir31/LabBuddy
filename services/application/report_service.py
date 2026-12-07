@@ -124,7 +124,9 @@ class ReportAppService:
             except DuplicateReportError as exc:
                 raise ConflictError(str(exc)) from exc
             except sqlite3.IntegrityError as exc:
-                raise ConflictError("Duplicate report: this PDF has already been uploaded.") from exc
+                raise ConflictError(
+                    "Duplicate report: this PDF has already been uploaded."
+                ) from exc
 
             try:
                 rebuild_user_memory(self.repository, user_id)
@@ -143,7 +145,9 @@ class ReportAppService:
                 processing_status="processed",
                 extracted_count=len(outcome.results),
                 unparsed_row_count=len(outcome.unparsed_rows),
-                possibly_missed_tests=list(outcome.possibly_missed_tests),
+                possibly_missed_tests=[
+                    hint.matched_alias for hint in outcome.possibly_missed_tests
+                ],
             )
         finally:
             if temp_path is not None and temp_path.exists():
@@ -193,7 +197,9 @@ class ReportAppService:
                 if res.test_id not in profiles_cache:
                     prof = self.repository.get_test_profile(user_id, res.test_id)
                     profiles_cache[res.test_id] = (
-                        (prof.watch_state, prof.streak_length) if prof is not None else (None, None)
+                        (prof.watch_state, prof.streak_length)
+                        if prof is not None
+                        else (None, None)
                     )
                 watch_state, streak_len = profiles_cache[res.test_id]
 
@@ -276,7 +282,11 @@ class ReportAppService:
         report: StoredReport,
         results: list | None = None,
     ) -> ReportSummaryItem:
-        rows = results if results is not None else self.repository.get_results_for_report(report.id)
+        rows = (
+            results
+            if results is not None
+            else self.repository.get_results_for_report(report.id)
+        )
         abnormal_count = sum(
             1 for r in rows if r.status in {ResultStatus.LOW, ResultStatus.HIGH}
         )

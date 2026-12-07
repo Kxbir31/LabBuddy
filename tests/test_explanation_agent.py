@@ -22,6 +22,8 @@ from agents.explanation_schemas import (
     ExplanationResponse,
     ObservationContext,
     ReportExplanationContext,
+)
+from agents.explanation_schemas import (
     TestExplanationContext as ExplanationTestContext,
 )
 from config.settings import Settings
@@ -108,8 +110,17 @@ def test_validate_explanation_response_valid_and_preserves_mapping() -> None:
         "not json",
         {"findings": [{"test_id": "CBC_HEMOGLOBIN", "narrative": ""}]},
         {"findings": [{"test_id": " ", "narrative": "Valid text."}]},
-        {"findings": [{"test_id": "CBC_HEMOGLOBIN", "narrative": "Ok.", "value": 14.0}]},
-        {"findings": [{"test_id": "CBC_HEMOGLOBIN", "narrative": "Ok."}, {"test_id": "CBC_HEMOGLOBIN", "narrative": "Dup."}]},
+        {
+            "findings": [
+                {"test_id": "CBC_HEMOGLOBIN", "narrative": "Ok.", "value": 14.0}
+            ]
+        },
+        {
+            "findings": [
+                {"test_id": "CBC_HEMOGLOBIN", "narrative": "Ok."},
+                {"test_id": "CBC_HEMOGLOBIN", "narrative": "Dup."},
+            ]
+        },
         {"findings": [{"test_id": "CBC_WBC", "narrative": "Wrong test."}]},
         {"findings": []},
     ],
@@ -134,6 +145,7 @@ def test_generate_explanation_wraps_model_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Model/runner errors raise ExplanationApiError."""
+
     async def failing_runner(workflow: object, prompt: str) -> object:
         raise RuntimeError("simulated transport failure")
 

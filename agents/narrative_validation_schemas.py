@@ -21,12 +21,26 @@ class ValidationStatus(StrEnum):
     INVALID = "INVALID"
 
 
+class WarningCategory(StrEnum):
+    """Structured diagnostic category for validation warnings and blocks."""
+
+    FACT_MISMATCH = "FACT_MISMATCH"
+    TEST_IDENTITY_MISMATCH = "TEST_IDENTITY_MISMATCH"
+    UNIT_MISMATCH = "UNIT_MISMATCH"
+    REFERENCE_RANGE_MISMATCH = "REFERENCE_RANGE_MISMATCH"
+    HISTORICAL_COMPARISON_MISMATCH = "HISTORICAL_COMPARISON_MISMATCH"
+    AMBIGUOUS_VALUE = "AMBIGUOUS_VALUE"
+    MISSING_CONTEXT = "MISSING_CONTEXT"
+    UNSUPPORTED_MEDICAL_CLAIM = "UNSUPPORTED_MEDICAL_CLAIM"
+
+
 class ValidationIssue(BaseModel):
     """Single deterministic validation finding for a narrative claim."""
 
     test_id: str
     severity: IssueSeverity
     category: str
+    warning_category: WarningCategory | None = None
     matched_text: str
     message: str
     requires_retry: bool

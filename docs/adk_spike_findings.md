@@ -34,7 +34,9 @@ from pydantic import BaseModel
 
 ```python
 runner = InMemoryRunner(node=workflow, app_name="labbuddy_spike")
-session = await runner.session_service.create_session(app_name="labbuddy_spike", user_id="spike_user")
+session = await runner.session_service.create_session(
+    app_name="labbuddy_spike", user_id="spike_user"
+)
 async for event in runner.run_async(
     user_id="spike_user",
     session_id=session.id,

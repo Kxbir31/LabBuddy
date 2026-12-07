@@ -5,9 +5,9 @@ import logging
 from services.coverage_check import find_possibly_missed_tests
 from services.result_schemas import (
     REASON_CONFLICTING_DUPLICATE,
+    ParsedResult,
     ParseOutcome,
     ParseStatus,
-    ParsedResult,
     RawResultCandidate,
     SourceInfo,
 )
@@ -92,9 +92,7 @@ def parse_report(
     all_unparsed: list[SourceInfo] = []
 
     for page_number, page_text in enumerate(ingested.page_texts, start=1):
-        page_rows = [
-            row for row in ingested.raw_rows if row.page_number == page_number
-        ]
+        page_rows = [row for row in ingested.raw_rows if row.page_number == page_number]
         candidates, unparsed = _extract_page_candidates(
             page_number, page_text, page_rows
         )

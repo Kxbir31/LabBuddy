@@ -84,10 +84,26 @@ def test_match_unit_handles_spelling_variants_and_factors() -> None:
     wbc_cumm = match_unit("cells/cumm", wbc)
     plt_lakh = match_unit("lakhs/cumm", plt)
 
-    assert hb_match is not None and hb_match.canonical_unit == "g/dL" and hb_match.factor == 1.0
-    assert tsh_match is not None and tsh_match.canonical_unit == "mIU/L" and tsh_match.factor == 1.0
-    assert wbc_cumm is not None and wbc_cumm.canonical_unit == "10^3/uL" and wbc_cumm.factor == 0.001
-    assert plt_lakh is not None and plt_lakh.canonical_unit == "10^3/uL" and plt_lakh.factor == 100.0
+    assert (
+        hb_match is not None
+        and hb_match.canonical_unit == "g/dL"
+        and hb_match.factor == 1.0
+    )
+    assert (
+        tsh_match is not None
+        and tsh_match.canonical_unit == "mIU/L"
+        and tsh_match.factor == 1.0
+    )
+    assert (
+        wbc_cumm is not None
+        and wbc_cumm.canonical_unit == "10^3/uL"
+        and wbc_cumm.factor == 0.001
+    )
+    assert (
+        plt_lakh is not None
+        and plt_lakh.canonical_unit == "10^3/uL"
+        and plt_lakh.factor == 100.0
+    )
     assert match_unit("mg/dL", hb) is None
 
 

@@ -125,6 +125,7 @@ class ReportExplanationView(BaseModel):
     retried: bool
     validation_status: str
     warnings: list[dict[str, object]] = Field(default_factory=list)
+    patient_limitations: list[str] = Field(default_factory=list)
     findings: list[dict[str, object]] = Field(default_factory=list)
     report_ids: list[int] = Field(default_factory=list)
     is_stale: bool

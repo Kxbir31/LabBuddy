@@ -20,10 +20,10 @@ from memory.memory_service import rebuild_user_memory
 from services.errors import ReportNotFoundError
 from services.result_schemas import (
     ExtractionMethod,
-    ParseOutcome,
-    ParseStatus,
     ParsedRange,
     ParsedResult,
+    ParseOutcome,
+    ParseStatus,
     RangeType,
     ResultStatus,
     SourceInfo,
@@ -54,8 +54,12 @@ def _hb_result(value: float, status: ResultStatus) -> ParsedResult:
         unit_normalized="g/dL",
         value_canonical=value,
         reference=ParsedRange(
-            low=12.0, high=16.0, low_inclusive=True, high_inclusive=True,
-            range_type=RangeType.TWO_SIDED, original_text="12.0 - 16.0",
+            low=12.0,
+            high=16.0,
+            low_inclusive=True,
+            high_inclusive=True,
+            range_type=RangeType.TWO_SIDED,
+            original_text="12.0 - 16.0",
         ),
         ref_low_canonical=12.0,
         ref_high_canonical=16.0,
@@ -73,14 +77,18 @@ def _hb_result(value: float, status: ResultStatus) -> ParsedResult:
 def _seed_two_reports(repo: ReportRepository, user_id: str = "u1") -> tuple[int, int]:
     """Save two chronological Hemoglobin reports and rebuild longitudinal memory."""
     r1 = repo.save_report(
-        user_id, _ingested("h1"),
+        user_id,
+        _ingested("h1"),
         ParseOutcome(results=[_hb_result(11.2, ResultStatus.LOW)], unparsed_rows=[]),
-        datetime.date(2026, 1, 10), DateSource.USER_CONFIRMED,
+        datetime.date(2026, 1, 10),
+        DateSource.USER_CONFIRMED,
     )
     r2 = repo.save_report(
-        user_id, _ingested("h2"),
+        user_id,
+        _ingested("h2"),
         ParseOutcome(results=[_hb_result(12.5, ResultStatus.NORMAL)], unparsed_rows=[]),
-        datetime.date(2026, 3, 10), DateSource.USER_CONFIRMED,
+        datetime.date(2026, 3, 10),
+        DateSource.USER_CONFIRMED,
     )
     rebuild_user_memory(repo, user_id)
     return r1, r2
@@ -130,8 +138,22 @@ def test_end_to_end_initial_retry_and_fallback_persistence(
         nonlocal calls
         calls += 1
         if calls == 1:
-            return {"findings": [{"test_id": "CBC_HEMOGLOBIN", "narrative": "Hemoglobin is 99.0 g/dL."}]}
-        return {"findings": [{"test_id": "CBC_HEMOGLOBIN", "narrative": "Hemoglobin is 12.5 g/dL and returned to normal."}]}
+            return {
+                "findings": [
+                    {
+                        "test_id": "CBC_HEMOGLOBIN",
+                        "narrative": "Hemoglobin is 99.0 g/dL.",
+                    }
+                ]
+            }
+        return {
+            "findings": [
+                {
+                    "test_id": "CBC_HEMOGLOBIN",
+                    "narrative": "Hemoglobin is 12.5 g/dL and returned to normal.",
+                }
+            ]
+        }
 
     monkeypatch.setattr(explanation_agent, "_run_workflow_async", retry_succeeds)
     out2 = generate_and_persist_explanation(repo, "u1", settings=settings)
@@ -140,7 +162,11 @@ def test_end_to_end_initial_retry_and_fallback_persistence(
 
     # 3. DETERMINISTIC_FALLBACK (both calls fail validation; bad prose never persisted)
     async def always_bad(workflow: object, prompt: str) -> object:
-        return {"findings": [{"test_id": "CBC_HEMOGLOBIN", "narrative": "BAD_PROSE 999 g/dL."}]}
+        return {
+            "findings": [
+                {"test_id": "CBC_HEMOGLOBIN", "narrative": "BAD_PROSE 999 g/dL."}
+            ]
+        }
 
     monkeypatch.setattr(explanation_agent, "_run_workflow_async", always_bad)
     out3 = generate_and_persist_explanation(repo, "u1", settings=settings)
@@ -166,7 +192,11 @@ def test_stale_detection_on_exclude_delete_and_new_report(
     settings = Settings(_env_file=None, groq_api_key="test-key-not-used")
 
     async def ok_runner(workflow: object, prompt: str) -> object:
-        return {"findings": [{"test_id": "CBC_HEMOGLOBIN", "narrative": "Hemoglobin is 12.5 g/dL."}]}
+        return {
+            "findings": [
+                {"test_id": "CBC_HEMOGLOBIN", "narrative": "Hemoglobin is 12.5 g/dL."}
+            ]
+        }
 
     monkeypatch.setattr(explanation_agent, "_run_workflow_async", ok_runner)
     generate_and_persist_explanation(repo, "u1", settings=settings)
@@ -185,9 +215,11 @@ def test_stale_detection_on_exclude_delete_and_new_report(
 
     # Adding a 3rd report makes the note stale
     repo.save_report(
-        "u1", _ingested("h3"),
+        "u1",
+        _ingested("h3"),
         ParseOutcome(results=[_hb_result(13.5, ResultStatus.NORMAL)], unparsed_rows=[]),
-        datetime.date(2026, 6, 10), DateSource.USER_CONFIRMED,
+        datetime.date(2026, 6, 10),
+        DateSource.USER_CONFIRMED,
     )
     rebuild_user_memory(repo, "u1")
     assert is_explanation_stale(repo, note) is True
@@ -204,23 +236,36 @@ def test_atomic_rollback_and_user_isolation_for_notes(
     repo = ReportRepository(tmp_path / "iso.db")
     _, r2 = _seed_two_reports(repo, "u1")
     u2_r = repo.save_report(
-        "u2", _ingested("u2_h1"),
+        "u2",
+        _ingested("u2_h1"),
         ParseOutcome(results=[_hb_result(14.0, ResultStatus.NORMAL)], unparsed_rows=[]),
-        datetime.date(2026, 1, 10), DateSource.USER_CONFIRMED,
+        datetime.date(2026, 1, 10),
+        DateSource.USER_CONFIRMED,
     )
 
     note_a = ExplanationNoteCreate(
-        report_id=r2, user_id="u1", test_id="CBC_HEMOGLOBIN", narrative="Note A.",
-        source=GenerationSource.INITIAL_GENERATION.value, retried=False,
-        validation_status="VALID", warnings=[], report_ids=[r2],
-        context_fingerprint="fp_a", model_name="m",
+        report_id=r2,
+        user_id="u1",
+        test_id="CBC_HEMOGLOBIN",
+        narrative="Note A.",
+        source=GenerationSource.INITIAL_GENERATION.value,
+        retried=False,
+        validation_status="VALID",
+        warnings=[],
+        report_ids=[r2],
+        context_fingerprint="fp_a",
+        model_name="m",
     )
-    note_b = note_a.model_copy(update={"context_fingerprint": "fp_b", "narrative": "Note B."})
+    note_b = note_a.model_copy(
+        update={"context_fingerprint": "fp_b", "narrative": "Note B."}
+    )
 
     orig_insert = repo_module._insert_analysis_note_row
     calls = 0
 
-    def fail_on_second(conn: sqlite3.Connection, rid: int, sj: str, mn: str | None, ca: str) -> int:
+    def fail_on_second(
+        conn: sqlite3.Connection, rid: int, sj: str, mn: str | None, ca: str
+    ) -> int:
         nonlocal calls
         calls += 1
         if calls == 2:

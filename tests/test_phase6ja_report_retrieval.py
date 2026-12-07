@@ -12,10 +12,10 @@ from services.errors import ReportNotFoundError
 from services.report_parser import parse_report
 from services.result_schemas import (
     ExtractionMethod,
-    ParseOutcome,
-    ParseStatus,
     ParsedRange,
     ParsedResult,
+    ParseOutcome,
+    ParseStatus,
     RangeType,
     ResultStatus,
     SourceInfo,
@@ -73,7 +73,9 @@ def test_rdw_sd_h_single_observation_persisted_and_retrieved_without_profile(
         repo.get_verified_results_for_report("u2", report_id)
 
 
-def test_trailing_flag_stripping_works_generally_for_other_tests(tmp_path: Path) -> None:
+def test_trailing_flag_stripping_works_generally_for_other_tests(
+    tmp_path: Path,
+) -> None:
     """Trailing inline flags like 'Hemoglobin L' map cleanly without hardcoding."""
     repo = ReportRepository(tmp_path / "general_flag.db")
     ingested = _ingest_text(
@@ -121,7 +123,12 @@ def test_report_retrieval_handles_unknown_excluded_deleted_multiple_and_empty(
                 ref_high_canonical=17.0,
                 status=ResultStatus.NORMAL,
                 parse_status=ParseStatus.VERIFIED,
-                source=SourceInfo(page_number=1, position=1, method=ExtractionMethod.TEXT_LINE, raw_text="hb"),
+                source=SourceInfo(
+                    page_number=1,
+                    position=1,
+                    method=ExtractionMethod.TEXT_LINE,
+                    raw_text="hb",
+                ),
             ),
             ParsedResult(
                 original_name="Total Cholesterol",
@@ -135,7 +142,12 @@ def test_report_retrieval_handles_unknown_excluded_deleted_multiple_and_empty(
                 reference=ParsedRange(original_text="", range_type=RangeType.MISSING),
                 status=ResultStatus.UNKNOWN,
                 parse_status=ParseStatus.VERIFIED,
-                source=SourceInfo(page_number=1, position=2, method=ExtractionMethod.TEXT_LINE, raw_text="chol"),
+                source=SourceInfo(
+                    page_number=1,
+                    position=2,
+                    method=ExtractionMethod.TEXT_LINE,
+                    raw_text="chol",
+                ),
             ),
             ParsedResult(
                 original_name="UnmappedTest",
@@ -150,7 +162,12 @@ def test_report_retrieval_handles_unknown_excluded_deleted_multiple_and_empty(
                 status=ResultStatus.UNKNOWN,
                 parse_status=ParseStatus.NEEDS_REVIEW,
                 review_reasons=["unmapped_test_name"],
-                source=SourceInfo(page_number=1, position=3, method=ExtractionMethod.TEXT_LINE, raw_text="unm"),
+                source=SourceInfo(
+                    page_number=1,
+                    position=3,
+                    method=ExtractionMethod.TEXT_LINE,
+                    raw_text="unm",
+                ),
             ),
         ],
         unparsed_rows=[],
@@ -181,7 +198,9 @@ def test_report_retrieval_handles_unknown_excluded_deleted_multiple_and_empty(
     # Excluded report returns [] unless include_excluded=True.
     repo.set_report_excluded(r1, True)
     assert repo.get_verified_results_for_report("u1", r1) == []
-    assert len(repo.get_verified_results_for_report("u1", r1, include_excluded=True)) == 2
+    assert (
+        len(repo.get_verified_results_for_report("u1", r1, include_excluded=True)) == 2
+    )
 
     # Deleted report raises ReportNotFoundError.
     repo.delete_report(r1)

@@ -5,9 +5,7 @@ import math
 from database.models import HistoryPoint
 from services.result_schemas import ParseStatus, ResultStatus
 
-USABLE_STATUSES = frozenset(
-    {ResultStatus.LOW, ResultStatus.HIGH, ResultStatus.NORMAL}
-)
+USABLE_STATUSES = frozenset({ResultStatus.LOW, ResultStatus.HIGH, ResultStatus.NORMAL})
 BOUND_TOLERANCE = 1e-9
 
 

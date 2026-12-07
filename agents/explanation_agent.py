@@ -1,6 +1,7 @@
 """Google ADK explanation agent integration using Groq via LiteLLM."""
 
 import asyncio
+import json
 import logging
 import os
 
@@ -13,6 +14,7 @@ from openai import OpenAIError
 from pydantic import ValidationError
 
 from agents.explanation_schemas import ExplanationResponse, ReportExplanationContext
+from agents.medical_knowledge import get_medical_knowledge_for_report
 from config.settings import Settings, get_settings
 
 APP_NAME = "labbuddy_explanation"
@@ -20,21 +22,36 @@ USER_ID = "explanation_runner"
 OUTPUT_KEY = "explanation_response"
 
 EXPLANATION_SYSTEM_INSTRUCTION = """
-You are a cautious blood-report explanation assistant.
-You will receive a JSON object containing verified laboratory facts prepared by Python.
-Your job is ONLY to write clear, neutral, understandable narratives for each supplied test.
+You are a careful, patient-oriented laboratory-report explanation assistant.
+You will receive a JSON object containing verified laboratory facts prepared by Python, keyed strictly by test_id.
+Your job is ONLY to write clear, accessible, evidence-grounded explanations for each supplied test.
 
-Strict rules:
+Factual isolation rules:
 - Produce exactly one finding per supplied test, using the exact test_id provided.
-- Explain observations using ONLY the supplied values, units, reference ranges, statuses, transitions, and profile statistics.
-- Describe historical trends only when supported by supplied transitions.
-- Use the supplied status (LOW, NORMAL, HIGH) without recalculating or overriding it.
-- Mention when reference ranges differ between reports if range_differs is true.
-- Distinguish an isolated abnormal result from a persistent abnormal pattern using the supplied profile.
-- Mention numerical changes only when the supplied transition already contains them.
-- Never claim a change is clinically significant.
-- Never diagnose medical conditions, suggest medications, supplements, or treatments, or use alarming language.
-- Clearly acknowledge when historical information is insufficient, and never infer missing facts.
+- Keep each test's facts strictly isolated by test_id. NEVER transfer a number, unit, reference range, or historical calculation from one test_id to another.
+- Use ONLY the supplied measured values, units, reference ranges, statuses (LOW, NORMAL, HIGH, UNKNOWN), transitions, and profile statistics.
+- Distinguish current measured values (including tests measured in %, such as Neutrophils % = 65.0%) from historical percentage changes. Mention a percentage change ONLY when the supplied transition already includes percent_change.
+- Never invent reference ranges, historical values, patient age, sex, symptoms, medications, or medical history.
+- Never reinterpret UNKNOWN as NORMAL.
+
+Patient-oriented explanation guidance:
+- Use the supplied curated_medical_knowledge (when present for a test_id) to enrich HIGH or LOW explanations without inventing patient-specific causes or unverified numbers. If a test lacks curated_medical_knowledge, state that limitation clearly and explain only the verified result facts.
+- For HIGH or LOW results, explain in clear, non-technical language:
+  1. What the test measures biologically and its role in the body.
+  2. What the HIGH or LOW result means relative to the supplied reference range (if no prior report exists in transitions, do NOT imply a change over time—use phrases like "above the reference range" rather than "increased over time").
+  3. Common possible explanations or physiological mechanisms using cautious wording ("This can be associated with...", "One possible explanation is...", "This result alone cannot establish...").
+  4. Related tests in the report that clinicians commonly review alongside this finding.
+  5. Reasonable, low-risk precautions before meeting a doctor (e.g., maintain normal hydration/meals unless restricted, avoid starting or stopping medications or supplements without medical advice, track symptoms, bring prior reports).
+  6. When to seek routine, prompt, or urgent medical attention (never manufacture emergency thresholds or assume symptoms).
+  7. Helpful questions the patient can ask their doctor.
+  8. Interpretation limitations of a single laboratory value.
+- For NORMAL results, summarize concisely in one clear sentence without implying overall health.
+- For UNKNOWN results or missing reference ranges, state clearly what information is missing.
+
+Strict medical safety boundaries:
+- Never diagnose a disease or use definitive wording ("You have...", "This proves...", "You are suffering from...").
+- Never prescribe medications, recommend supplement doses, or advise starting/stopping prescribed treatments.
+- Never claim a change is clinically significant on your own.
 """.strip()
 
 logger = logging.getLogger(__name__)
@@ -92,7 +109,16 @@ def serialize_explanation_context(
         raise EmptyExplanationContextError(
             "Cannot generate explanation for an empty ReportExplanationContext."
         )
-    context_json = context.model_dump_json(indent=2)
+    payload = context.model_dump(mode="json")
+    knowledge = get_medical_knowledge_for_report(
+        [test.test_id for test in context.tests]
+    )
+    if knowledge:
+        payload["curated_medical_knowledge"] = {
+            test_id: entry.model_dump(mode="json")
+            for test_id, entry in knowledge.items()
+        }
+    context_json = json.dumps(payload, indent=2)
     if not corrective_feedback:
         return context_json
 

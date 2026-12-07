@@ -12,10 +12,10 @@ from database.repository import ReportRepository
 from memory.memory_service import rebuild_user_memory
 from services.result_schemas import (
     ExtractionMethod,
-    ParseOutcome,
-    ParseStatus,
     ParsedRange,
     ParsedResult,
+    ParseOutcome,
+    ParseStatus,
     RangeType,
     ResultStatus,
     SourceInfo,
@@ -53,8 +53,12 @@ def _result(
         unit_normalized="g/dL" if test_id else None,
         value_canonical=value if test_id else None,
         reference=ParsedRange(
-            low=ref_low, high=ref_high, low_inclusive=True, high_inclusive=True,
-            range_type=RangeType.TWO_SIDED, original_text=f"{ref_low} - {ref_high}",
+            low=ref_low,
+            high=ref_high,
+            low_inclusive=True,
+            high_inclusive=True,
+            range_type=RangeType.TWO_SIDED,
+            original_text=f"{ref_low} - {ref_high}",
         ),
         ref_low_canonical=ref_low if test_id else None,
         ref_high_canonical=ref_high if test_id else None,
@@ -72,8 +76,24 @@ def _result(
 def test_rebuild_creates_profiles_transitions_and_is_idempotent(tmp_path: Path) -> None:
     """Repeated rebuilds produce identical values without duplicates or episodic changes."""
     repo = ReportRepository(tmp_path / "mem.db")
-    r1 = repo.save_report("u1", _ingested("h1"), ParseOutcome(results=[_result(value=11.5, status=ResultStatus.LOW)], unparsed_rows=[]), datetime.date(2026, 1, 10), DateSource.USER_CONFIRMED)
-    r2 = repo.save_report("u1", _ingested("h2"), ParseOutcome(results=[_result(value=14.0, status=ResultStatus.NORMAL)], unparsed_rows=[]), datetime.date(2026, 2, 10), DateSource.USER_CONFIRMED)
+    r1 = repo.save_report(
+        "u1",
+        _ingested("h1"),
+        ParseOutcome(
+            results=[_result(value=11.5, status=ResultStatus.LOW)], unparsed_rows=[]
+        ),
+        datetime.date(2026, 1, 10),
+        DateSource.USER_CONFIRMED,
+    )
+    r2 = repo.save_report(
+        "u1",
+        _ingested("h2"),
+        ParseOutcome(
+            results=[_result(value=14.0, status=ResultStatus.NORMAL)], unparsed_rows=[]
+        ),
+        datetime.date(2026, 2, 10),
+        DateSource.USER_CONFIRMED,
+    )
 
     rebuild_user_memory(repo, "u1")
     rebuild_user_memory(repo, "u1")
@@ -92,19 +112,53 @@ def test_rebuild_creates_profiles_transitions_and_is_idempotent(tmp_path: Path) 
     assert repo.get_results_for_report(r1)[0].value == 11.5
 
 
-def test_rebuild_ignores_unverified_unmapped_and_excluded_or_deleted(tmp_path: Path) -> None:
+def test_rebuild_ignores_unverified_unmapped_and_excluded_or_deleted(
+    tmp_path: Path,
+) -> None:
     """NEEDS_REVIEW, unmapped, excluded, and deleted reports are handled cleanly."""
     repo = ReportRepository(tmp_path / "filter.db")
-    r1 = repo.save_report("u1", _ingested("h1"), ParseOutcome(results=[_result(value=14.0, status=ResultStatus.NORMAL)], unparsed_rows=[]), datetime.date(2026, 1, 1), DateSource.USER_CONFIRMED)
-    r2 = repo.save_report("u1", _ingested("h2"), ParseOutcome(results=[_result(value=11.0, status=ResultStatus.LOW)], unparsed_rows=[]), datetime.date(2026, 2, 1), DateSource.USER_CONFIRMED)
-    r3 = repo.save_report("u1", _ingested("h3"), ParseOutcome(results=[
-        _result(value=14.5, status=ResultStatus.NORMAL),
-        _result(value=99.0, status=ResultStatus.HIGH, parse_status=ParseStatus.NEEDS_REVIEW),
-        _result(test_id=None, value=5.0),
-    ], unparsed_rows=[]), datetime.date(2026, 3, 1), DateSource.USER_CONFIRMED)
+    r1 = repo.save_report(
+        "u1",
+        _ingested("h1"),
+        ParseOutcome(
+            results=[_result(value=14.0, status=ResultStatus.NORMAL)], unparsed_rows=[]
+        ),
+        datetime.date(2026, 1, 1),
+        DateSource.USER_CONFIRMED,
+    )
+    r2 = repo.save_report(
+        "u1",
+        _ingested("h2"),
+        ParseOutcome(
+            results=[_result(value=11.0, status=ResultStatus.LOW)], unparsed_rows=[]
+        ),
+        datetime.date(2026, 2, 1),
+        DateSource.USER_CONFIRMED,
+    )
+    r3 = repo.save_report(
+        "u1",
+        _ingested("h3"),
+        ParseOutcome(
+            results=[
+                _result(value=14.5, status=ResultStatus.NORMAL),
+                _result(
+                    value=99.0,
+                    status=ResultStatus.HIGH,
+                    parse_status=ParseStatus.NEEDS_REVIEW,
+                ),
+                _result(test_id=None, value=5.0),
+            ],
+            unparsed_rows=[],
+        ),
+        datetime.date(2026, 3, 1),
+        DateSource.USER_CONFIRMED,
+    )
 
     rebuild_user_memory(repo, "u1")
-    assert [t.label for t in repo.get_change_log("u1")] == ["newly_abnormal", "returned_to_normal"]
+    assert [t.label for t in repo.get_change_log("u1")] == [
+        "newly_abnormal",
+        "returned_to_normal",
+    ]
 
     repo.set_report_excluded(r2, True)
     rebuild_user_memory(repo, "u1")
@@ -128,10 +182,34 @@ def test_rebuild_is_atomic_and_isolated_by_user(
 ) -> None:
     """Failed profile or transition insert rolls back without affecting old memory or other users."""
     repo = ReportRepository(tmp_path / "atomic.db")
-    repo.save_report("u1", _ingested("h1"), ParseOutcome(results=[_result(value=14.0)], unparsed_rows=[]), datetime.date(2026, 1, 1), DateSource.USER_CONFIRMED)
-    repo.save_report("u1", _ingested("h2"), ParseOutcome(results=[_result(value=15.0)], unparsed_rows=[]), datetime.date(2026, 2, 1), DateSource.USER_CONFIRMED)
-    repo.save_report("u2", _ingested("h3"), ParseOutcome(results=[_result(value=13.0)], unparsed_rows=[]), datetime.date(2026, 1, 1), DateSource.USER_CONFIRMED)
-    repo.save_report("u2", _ingested("h4"), ParseOutcome(results=[_result(value=16.0)], unparsed_rows=[]), datetime.date(2026, 2, 1), DateSource.USER_CONFIRMED)
+    repo.save_report(
+        "u1",
+        _ingested("h1"),
+        ParseOutcome(results=[_result(value=14.0)], unparsed_rows=[]),
+        datetime.date(2026, 1, 1),
+        DateSource.USER_CONFIRMED,
+    )
+    repo.save_report(
+        "u1",
+        _ingested("h2"),
+        ParseOutcome(results=[_result(value=15.0)], unparsed_rows=[]),
+        datetime.date(2026, 2, 1),
+        DateSource.USER_CONFIRMED,
+    )
+    repo.save_report(
+        "u2",
+        _ingested("h3"),
+        ParseOutcome(results=[_result(value=13.0)], unparsed_rows=[]),
+        datetime.date(2026, 1, 1),
+        DateSource.USER_CONFIRMED,
+    )
+    repo.save_report(
+        "u2",
+        _ingested("h4"),
+        ParseOutcome(results=[_result(value=16.0)], unparsed_rows=[]),
+        datetime.date(2026, 2, 1),
+        DateSource.USER_CONFIRMED,
+    )
     rebuild_user_memory(repo, "u1")
     rebuild_user_memory(repo, "u2")
 

@@ -1,6 +1,5 @@
 """Phase 6J tests: report-centric AI explanations, abnormal-first dashboard, and user data reset."""
 
-import datetime
 import io
 from pathlib import Path
 
@@ -28,18 +27,28 @@ def _build_digital_pdf(lines: list[str]) -> bytes:
 
 
 def _setup(tmp_path: Path) -> tuple[TestClient, str, str]:
-    app = create_app(AppSettings(database_path=str(tmp_path / "p6j.db"), environment="test"))
+    app = create_app(
+        AppSettings(database_path=str(tmp_path / "p6j.db"), environment="test")
+    )
     app.dependency_overrides[get_ai_settings] = lambda: Settings(
         _env_file=None, groq_api_key="test-key-not-used"
     )
     client = TestClient(app, raise_server_exceptions=False)
     r1 = client.post(
         "/api/v1/auth/register",
-        json={"email": "j1@example.com", "password": "Password123!", "full_name": "J One"},
+        json={
+            "email": "j1@example.com",
+            "password": "Password123!",
+            "full_name": "J One",
+        },
     )
     r2 = client.post(
         "/api/v1/auth/register",
-        json={"email": "j2@example.com", "password": "Password123!", "full_name": "J Two"},
+        json={
+            "email": "j2@example.com",
+            "password": "Password123!",
+            "full_name": "J Two",
+        },
     )
     return client, r1.json()["data"]["access_token"], r2.json()["data"]["access_token"]
 
@@ -95,16 +104,31 @@ def test_report_centric_explanation_rdw_sd_h_retry_fallback_history_and_isolatio
         if calls["n"] == 1:
             return {
                 "findings": [
-                    {"test_id": "CBC_RDW_SD", "narrative": "You have anemia and value is 99.9."},
-                    {"test_id": "CBC_HEMOGLOBIN", "narrative": "Hemoglobin was 11.5 g/dL."},
+                    {
+                        "test_id": "CBC_RDW_SD",
+                        "narrative": "You have anemia and value is 99.9.",
+                    },
+                    {
+                        "test_id": "CBC_HEMOGLOBIN",
+                        "narrative": "Hemoglobin was 11.5 g/dL.",
+                    },
                     {"test_id": "CBC_WBC", "narrative": "WBC was 6.8 10^3/uL."},
                 ]
             }
         return {
             "findings": [
-                {"test_id": "CBC_RDW_SD", "narrative": "RDW-SD was 50.2 fL on 2026-01-10 (reference range 39.0 - 46.0 fL)."},
-                {"test_id": "CBC_HEMOGLOBIN", "narrative": "Hemoglobin was 11.5 g/dL on 2026-01-10 (reference range 13.0 - 17.0 g/dL)."},
-                {"test_id": "CBC_WBC", "narrative": "Total WBC Count was 6.8 on 2026-01-10 (reference range 4.0 - 11.0)."},
+                {
+                    "test_id": "CBC_RDW_SD",
+                    "narrative": "RDW-SD was 50.2 fL on 2026-01-10 (reference range 39.0 - 46.0 fL).",
+                },
+                {
+                    "test_id": "CBC_HEMOGLOBIN",
+                    "narrative": "Hemoglobin was 11.5 g/dL on 2026-01-10 (reference range 13.0 - 17.0 g/dL).",
+                },
+                {
+                    "test_id": "CBC_WBC",
+                    "narrative": "Total WBC Count was 6.8 on 2026-01-10 (reference range 4.0 - 11.0).",
+                },
             ]
         }
 
@@ -121,8 +145,16 @@ def test_report_centric_explanation_rdw_sd_h_retry_fallback_history_and_isolatio
     assert "50.2" in exp1["summary_text"]
 
     # User 2 cannot view or generate explanation for User 1's report.
-    assert client.get(f"/api/v1/explanations/reports/{r1_id}", headers=h2).status_code == 404
-    assert client.post(f"/api/v1/explanations/reports/{r1_id}/generate", headers=h2).status_code == 404
+    assert (
+        client.get(f"/api/v1/explanations/reports/{r1_id}", headers=h2).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            f"/api/v1/explanations/reports/{r1_id}/generate", headers=h2
+        ).status_code
+        == 404
+    )
 
     # Upload Lab Report 2 -> Lab Report 1 explanation becomes stale.
     pdf2 = _build_digital_pdf(
@@ -141,19 +173,27 @@ def test_report_centric_explanation_rdw_sd_h_retry_fallback_history_and_isolatio
         == 201
     )
 
-    detail_stale = client.get(f"/api/v1/explanations/reports/{r1_id}", headers=h1).json()["data"]
+    detail_stale = client.get(
+        f"/api/v1/explanations/reports/{r1_id}", headers=h1
+    ).json()["data"]
     assert detail_stale["latest_explanation"]["is_stale"] is True
 
     # Regenerate with unsafe LLM output -> DETERMINISTIC_FALLBACK, history preserves both versions.
     async def bad_runner(workflow: object, prompt: str) -> object:
-        return {"findings": [{"test_id": "CBC_RDW_SD", "narrative": "Take metformin immediately."}]}
+        return {
+            "findings": [
+                {"test_id": "CBC_RDW_SD", "narrative": "Take metformin immediately."}
+            ]
+        }
 
     monkeypatch.setattr(explanation_agent, "_run_workflow_async", bad_runner)
     gen2 = client.post(f"/api/v1/explanations/reports/{r1_id}/generate", headers=h1)
     assert gen2.status_code == 200
     assert gen2.json()["data"]["source"] == "DETERMINISTIC_FALLBACK"
 
-    detail_after = client.get(f"/api/v1/explanations/reports/{r1_id}", headers=h1).json()["data"]
+    detail_after = client.get(
+        f"/api/v1/explanations/reports/{r1_id}", headers=h1
+    ).json()["data"]
     assert len(detail_after["explanation_history"]) == 2
     assert detail_after["explanation_history"][0]["source"] == "DETERMINISTIC_FALLBACK"
     assert detail_after["explanation_history"][1]["source"] == "RETRY_GENERATION"
@@ -188,17 +228,30 @@ def test_user_data_reset_is_atomic_isolated_and_allows_fresh_start(
         ]
     )
     r1_id = client.post(
-        "/api/v1/reports/upload", headers=h1, files={"file": ("u1.pdf", pdf1, "application/pdf")}
+        "/api/v1/reports/upload",
+        headers=h1,
+        files={"file": ("u1.pdf", pdf1, "application/pdf")},
     ).json()["data"]["report"]["id"]
     r2_id = client.post(
-        "/api/v1/reports/upload", headers=h2, files={"file": ("u2.pdf", pdf2, "application/pdf")}
+        "/api/v1/reports/upload",
+        headers=h2,
+        files={"file": ("u2.pdf", pdf2, "application/pdf")},
     ).json()["data"]["report"]["id"]
 
     async def ok_runner(workflow: object, prompt: str) -> object:
-        return {"findings": [{"test_id": "CBC_HEMOGLOBIN", "narrative": "Hemoglobin was 14.2 g/dL."}]}
+        return {
+            "findings": [
+                {"test_id": "CBC_HEMOGLOBIN", "narrative": "Hemoglobin was 14.2 g/dL."}
+            ]
+        }
 
     monkeypatch.setattr(explanation_agent, "_run_workflow_async", ok_runner)
-    assert client.post(f"/api/v1/explanations/reports/{r1_id}/generate", headers=h1).status_code == 200
+    assert (
+        client.post(
+            f"/api/v1/explanations/reports/{r1_id}/generate", headers=h1
+        ).status_code
+        == 200
+    )
 
     # Wrong confirmation phrase or unconfirmed request is rejected.
     assert (
@@ -235,7 +288,9 @@ def test_user_data_reset_is_atomic_isolated_and_allows_fresh_start(
     # Current session still valid; other session revoked.
     assert client.get("/api/v1/auth/me", headers=h1).status_code == 200
     assert (
-        client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {tok1_other}"}).status_code
+        client.get(
+            "/api/v1/auth/me", headers={"Authorization": f"Bearer {tok1_other}"}
+        ).status_code
         == 401
     )
 
@@ -245,7 +300,10 @@ def test_user_data_reset_is_atomic_isolated_and_allows_fresh_start(
     assert dash1["tracked_tests_count"] == 0
     assert dash1["explanations_total"] == 0
     assert client.get("/api/v1/reports", headers=h1).json()["data"]["items"] == []
-    assert client.get(f"/api/v1/explanations/reports/{r1_id}", headers=h1).status_code == 404
+    assert (
+        client.get(f"/api/v1/explanations/reports/{r1_id}", headers=h1).status_code
+        == 404
+    )
 
     # User 2's data is untouched.
     assert len(client.get("/api/v1/reports", headers=h2).json()["data"]["items"]) == 1
@@ -263,7 +321,9 @@ def test_user_data_reset_is_atomic_isolated_and_allows_fresh_start(
     )
     assert (
         client.post(
-            "/api/v1/reports/upload", headers=h1, files={"file": ("fresh.pdf", pdf1, "application/pdf")}
+            "/api/v1/reports/upload",
+            headers=h1,
+            files={"file": ("fresh.pdf", pdf1, "application/pdf")},
         ).status_code
         == 201
     )
@@ -271,9 +331,9 @@ def test_user_data_reset_is_atomic_isolated_and_allows_fresh_start(
 
 def test_frontend_removed_individual_test_selector_and_has_reset_controls() -> None:
     """Verify app.js uses report-centric explanations, abnormal-first dashboard, and reset UI."""
-    js = (
-        Path(__file__).resolve().parents[1] / "app" / "static" / "app.js"
-    ).read_text(encoding="utf-8")
+    js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text(
+        encoding="utf-8"
+    )
     assert "exp-test-select" not in js
     assert "/api/v1/explanations/reports" in js
     assert "High Results" in js

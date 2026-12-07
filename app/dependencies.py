@@ -43,7 +43,11 @@ def get_current_token(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
 ) -> str:
     """Extract bearer token from Authorization header."""
-    if credentials is None or credentials.scheme.lower() != "bearer" or not credentials.credentials:
+    if (
+        credentials is None
+        or credentials.scheme.lower() != "bearer"
+        or not credentials.credentials
+    ):
         raise AuthenticationError("Authentication credentials were not provided.")
     return credentials.credentials
 

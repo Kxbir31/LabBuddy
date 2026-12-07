@@ -58,7 +58,10 @@ def test_are_results_comparable_rejects_ineligible_pairs() -> None:
     assert are_results_comparable(base, _point(test_id="CBC_RBC")) is False
     assert are_results_comparable(base, _point(value_canonical=None)) is False
     assert are_results_comparable(base, _point(unit_normalized=None)) is False
-    assert are_results_comparable(base, _point(parse_status=ParseStatus.NEEDS_REVIEW)) is False
+    assert (
+        are_results_comparable(base, _point(parse_status=ParseStatus.NEEDS_REVIEW))
+        is False
+    )
     assert are_results_comparable(base, _point(status=ResultStatus.UNKNOWN)) is False
     assert are_results_comparable(base, _point(is_excluded=True)) is False
     assert are_results_comparable(base, _point(unit_normalized="mmol/L")) is False
@@ -69,33 +72,60 @@ def test_unit_normalized_invariant_via_validator() -> None:
     catalog = load_catalog()
     cumm = build_parsed_result(
         RawResultCandidate(
-            name_text="WBC", value_text="7500", unit_text="cells/cumm",
+            name_text="WBC",
+            value_text="7500",
+            unit_text="cells/cumm",
             range_text="4000 - 11000",
-            source=SourceInfo(page_number=1, position=1, method=ExtractionMethod.TABLE, raw_text=""),
+            source=SourceInfo(
+                page_number=1, position=1, method=ExtractionMethod.TABLE, raw_text=""
+            ),
         ),
         catalog,
     )
     std = build_parsed_result(
         RawResultCandidate(
-            name_text="WBC", value_text="8.0", unit_text="10^3/uL",
+            name_text="WBC",
+            value_text="8.0",
+            unit_text="10^3/uL",
             range_text="4.0 - 11.0",
-            source=SourceInfo(page_number=1, position=1, method=ExtractionMethod.TABLE, raw_text=""),
+            source=SourceInfo(
+                page_number=1, position=1, method=ExtractionMethod.TABLE, raw_text=""
+            ),
         ),
         catalog,
     )
     assert cumm.unit_normalized == "10^3/uL"
     assert std.unit_normalized == "10^3/uL"
-    p1 = _point(value=cumm.value, value_canonical=cumm.value_canonical, unit=cumm.unit, unit_normalized=cumm.unit_normalized)
-    p2 = _point(report_id=2, value=std.value, value_canonical=std.value_canonical, unit=std.unit, unit_normalized=std.unit_normalized)
+    p1 = _point(
+        value=cumm.value,
+        value_canonical=cumm.value_canonical,
+        unit=cumm.unit,
+        unit_normalized=cumm.unit_normalized,
+    )
+    p2 = _point(
+        report_id=2,
+        value=std.value,
+        value_canonical=std.value_canonical,
+        unit=std.unit,
+        unit_normalized=std.unit_normalized,
+    )
     assert are_results_comparable(p1, p2) is True
 
 
 def test_reference_ranges_differ_missing_bounds_cases() -> None:
     """Missing lower or upper bounds on one-sided ranges are compared accurately."""
-    upper_200 = _point(ref_type=RangeType.UPPER_ONLY, ref_low_canonical=None, ref_high_canonical=200.0)
-    upper_150 = _point(ref_type=RangeType.UPPER_ONLY, ref_low_canonical=None, ref_high_canonical=150.0)
-    lower_40 = _point(ref_type=RangeType.LOWER_ONLY, ref_low_canonical=40.0, ref_high_canonical=None)
-    lower_50 = _point(ref_type=RangeType.LOWER_ONLY, ref_low_canonical=50.0, ref_high_canonical=None)
+    upper_200 = _point(
+        ref_type=RangeType.UPPER_ONLY, ref_low_canonical=None, ref_high_canonical=200.0
+    )
+    upper_150 = _point(
+        ref_type=RangeType.UPPER_ONLY, ref_low_canonical=None, ref_high_canonical=150.0
+    )
+    lower_40 = _point(
+        ref_type=RangeType.LOWER_ONLY, ref_low_canonical=40.0, ref_high_canonical=None
+    )
+    lower_50 = _point(
+        ref_type=RangeType.LOWER_ONLY, ref_low_canonical=50.0, ref_high_canonical=None
+    )
 
     assert reference_ranges_differ(upper_200, upper_200) is False
     assert reference_ranges_differ(upper_200, upper_150) is True
@@ -114,6 +144,9 @@ def test_reference_ranges_differ_cases() -> None:
     assert reference_ranges_differ(base, _point(ref_low_canonical=None)) is True
     assert reference_ranges_differ(base, _point(ref_low_inclusive=False)) is True
     assert reference_ranges_differ(base, _point(ref_high_inclusive=False)) is True
-    assert reference_ranges_differ(
-        base, _point(ref_type=RangeType.UPPER_ONLY, ref_low_canonical=None)
-    ) is True
+    assert (
+        reference_ranges_differ(
+            base, _point(ref_type=RangeType.UPPER_ONLY, ref_low_canonical=None)
+        )
+        is True
+    )

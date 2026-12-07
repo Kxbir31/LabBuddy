@@ -11,7 +11,9 @@ from app.main import create_app
 def test_all_protected_endpoints_require_authentication(tmp_path: Path) -> None:
     """Protected routes reject unauthenticated callers with 401."""
     client = TestClient(
-        create_app(AppSettings(database_path=str(tmp_path / "sec.db"), environment="test")),
+        create_app(
+            AppSettings(database_path=str(tmp_path / "sec.db"), environment="test")
+        ),
         raise_server_exceptions=False,
     )
     protected = [
@@ -36,7 +38,9 @@ def test_all_protected_endpoints_require_authentication(tmp_path: Path) -> None:
 def test_pagination_validation_extra_fields_and_cors_headers(tmp_path: Path) -> None:
     """Invalid pagination, extra user_id fields, and untrusted CORS origins are rejected."""
     client = TestClient(
-        create_app(AppSettings(database_path=str(tmp_path / "val.db"), environment="test")),
+        create_app(
+            AppSettings(database_path=str(tmp_path / "val.db"), environment="test")
+        ),
         raise_server_exceptions=False,
     )
     reg = client.post(
@@ -47,7 +51,9 @@ def test_pagination_validation_extra_fields_and_cors_headers(tmp_path: Path) -> 
 
     # Invalid pagination bounds -> 422
     assert client.get("/api/v1/reports?page=0", headers=headers).status_code == 422
-    assert client.get("/api/v1/reports?page_size=500", headers=headers).status_code == 422
+    assert (
+        client.get("/api/v1/reports?page_size=500", headers=headers).status_code == 422
+    )
     assert client.get("/api/v1/explanations?page=0", headers=headers).status_code == 422
 
     # Extra user_id field on request body -> rejected by extra="forbid"
@@ -61,7 +67,10 @@ def test_pagination_validation_extra_fields_and_cors_headers(tmp_path: Path) -> 
     # Untrusted Origin does not receive Access-Control-Allow-Origin: *
     cors = client.options(
         "/api/v1/health",
-        headers={"Origin": "https://evil.example.com", "Access-Control-Request-Method": "GET"},
+        headers={
+            "Origin": "https://evil.example.com",
+            "Access-Control-Request-Method": "GET",
+        },
     )
     assert cors.headers.get("access-control-allow-origin") != "*"
     assert cors.headers.get("access-control-allow-origin") != "https://evil.example.com"

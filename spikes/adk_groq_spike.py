@@ -112,7 +112,9 @@ async def run_workflow(workflow: Workflow, prompt: str) -> dict[str, object]:
     return dict(updated.state)
 
 
-async def run_all_checks(model_name: str = PRIMARY_MODEL) -> dict[str, dict[str, object]]:
+async def run_all_checks(
+    model_name: str = PRIMARY_MODEL,
+) -> dict[str, dict[str, object]]:
     """Run plain, structured, and tool workflows against the given model."""
     return {
         "plain": await run_workflow(build_plain_workflow(model_name), "Say hi."),

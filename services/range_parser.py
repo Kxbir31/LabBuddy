@@ -63,7 +63,9 @@ def _parse_two_sided(collapsed: str, original_text: str) -> ParsedRange | None:
     low = float(match.group("low"))
     high = float(match.group("high"))
     if low > high:
-        return ParsedRange(range_type=RangeType.UNPARSEABLE, original_text=original_text)
+        return ParsedRange(
+            range_type=RangeType.UNPARSEABLE, original_text=original_text
+        )
     return ParsedRange(
         low=low, high=high, range_type=RangeType.TWO_SIDED, original_text=original_text
     )

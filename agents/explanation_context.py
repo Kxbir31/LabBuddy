@@ -147,7 +147,9 @@ def build_explanation_context(
     """
     active_catalog = catalog if catalog is not None else load_catalog()
     catalog_by_id = {entry.test_id: entry for entry in active_catalog}
-    raw_ids = test_ids if test_ids is not None else repository.get_user_test_ids(user_id)
+    raw_ids = (
+        test_ids if test_ids is not None else repository.get_user_test_ids(user_id)
+    )
     target_ids = _deduplicate_preserve_order(raw_ids)
 
     test_contexts: list[TestExplanationContext] = []

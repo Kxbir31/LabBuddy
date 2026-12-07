@@ -19,10 +19,20 @@ def test_find_column_map_detects_headers_and_rejects_non_headers() -> None:
 def test_rows_to_candidates_tracks_column_order_and_resets_per_page() -> None:
     """Column map updates per header and resets at page boundaries."""
     rows = [
-        RawTableRow(page_number=1, row_index=1, cells=["Parameter", "Unit", "Observed", "Range"]),
-        RawTableRow(page_number=1, row_index=2, cells=["COMPLETE BLOOD COUNT", "", "", ""]),
-        RawTableRow(page_number=1, row_index=3, cells=["Hemoglobin", "g/dL", "14.2", "13-17"]),
-        RawTableRow(page_number=2, row_index=1, cells=["Fasting Glucose", "95", "mg/dL", "70-100"]),
+        RawTableRow(
+            page_number=1, row_index=1, cells=["Parameter", "Unit", "Observed", "Range"]
+        ),
+        RawTableRow(
+            page_number=1, row_index=2, cells=["COMPLETE BLOOD COUNT", "", "", ""]
+        ),
+        RawTableRow(
+            page_number=1, row_index=3, cells=["Hemoglobin", "g/dL", "14.2", "13-17"]
+        ),
+        RawTableRow(
+            page_number=2,
+            row_index=1,
+            cells=["Fasting Glucose", "95", "mg/dL", "70-100"],
+        ),
     ]
     candidates, unparsed = rows_to_candidates(rows)
     assert unparsed == []
@@ -51,9 +61,17 @@ def test_rows_to_candidates_sends_unmappable_data_row_to_unparsed() -> None:
 def test_rows_to_candidates_inline_flag_and_separate_flag_cell() -> None:
     """Inline flag splits when flag cell is empty, but separate flag cell wins."""
     rows = [
-        RawTableRow(page_number=1, row_index=1, cells=["Test", "Result", "Flag", "Unit", "Range"]),
-        RawTableRow(page_number=1, row_index=2, cells=["Hb", "11.2 L", "", "g/dL", "13-17"]),
-        RawTableRow(page_number=1, row_index=3, cells=["Hb", "11.2 L", "H", "g/dL", "13-17"]),
+        RawTableRow(
+            page_number=1,
+            row_index=1,
+            cells=["Test", "Result", "Flag", "Unit", "Range"],
+        ),
+        RawTableRow(
+            page_number=1, row_index=2, cells=["Hb", "11.2 L", "", "g/dL", "13-17"]
+        ),
+        RawTableRow(
+            page_number=1, row_index=3, cells=["Hb", "11.2 L", "H", "g/dL", "13-17"]
+        ),
     ]
     candidates, _ = rows_to_candidates(rows)
     assert candidates[0].value_text == "11.2"

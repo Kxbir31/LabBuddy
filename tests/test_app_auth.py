@@ -73,9 +73,13 @@ def test_register_login_me_and_logout_flow(tmp_path: Path) -> None:
     assert "password_hash" not in me.json()["data"]
 
     # Logout invalidates token.
-    out = client.post("/api/v1/auth/logout", headers={"Authorization": f"Bearer {token}"})
+    out = client.post(
+        "/api/v1/auth/logout", headers={"Authorization": f"Bearer {token}"}
+    )
     assert out.status_code == 200
-    me_after = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
+    me_after = client.get(
+        "/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"}
+    )
     assert me_after.status_code == 401
 
     # Invalid password fails with 401; valid login returns fresh token.
@@ -105,6 +109,8 @@ def test_unauthenticated_me_returns_401(tmp_path: Path) -> None:
     client, _ = _make_client(tmp_path)
     assert client.get("/api/v1/auth/me").status_code == 401
     assert (
-        client.get("/api/v1/auth/me", headers={"Authorization": "Bearer invalid"}).status_code
+        client.get(
+            "/api/v1/auth/me", headers={"Authorization": "Bearer invalid"}
+        ).status_code
         == 401
     )

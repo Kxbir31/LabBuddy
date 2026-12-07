@@ -49,6 +49,7 @@ class NumericClaim(BaseClaim):
     category: ClaimCategory = ClaimCategory.NUMERIC
     value: float | None = None
     kind: NumericKind = NumericKind.MEASUREMENT
+    has_change_cue: bool = False
 
 
 class UnitClaim(BaseClaim):

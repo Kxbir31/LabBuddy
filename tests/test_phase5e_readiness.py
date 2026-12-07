@@ -25,10 +25,10 @@ from memory.memory_service import rebuild_user_memory
 from services.errors import ReportNotFoundError
 from services.result_schemas import (
     ExtractionMethod,
-    ParseOutcome,
-    ParseStatus,
     ParsedRange,
     ParsedResult,
+    ParseOutcome,
+    ParseStatus,
     RangeType,
     ResultStatus,
     SourceInfo,
@@ -67,8 +67,12 @@ def _result(
         unit_normalized=unit,
         value_canonical=value,
         reference=ParsedRange(
-            low=ref_low, high=ref_high, low_inclusive=True, high_inclusive=True,
-            range_type=ref_type, original_text=f"{ref_low} - {ref_high}" if ref_low is not None else "",
+            low=ref_low,
+            high=ref_high,
+            low_inclusive=True,
+            high_inclusive=True,
+            range_type=ref_type,
+            original_text=f"{ref_low} - {ref_high}" if ref_low is not None else "",
         ),
         ref_low_canonical=ref_low,
         ref_high_canonical=ref_high,
@@ -77,7 +81,9 @@ def _result(
         is_lab_critical=False,
         parse_status=ParseStatus.VERIFIED,
         review_reasons=[],
-        source=SourceInfo(page_number=1, position=1, method=ExtractionMethod.TABLE, raw_text=test_id),
+        source=SourceInfo(
+            page_number=1, position=1, method=ExtractionMethod.TABLE, raw_text=test_id
+        ),
     )
 
 
@@ -86,16 +92,24 @@ def test_task_a_concurrent_save_explanation_notes_is_idempotent(tmp_path: Path) 
     db_path = tmp_path / "concurrent.db"
     repo = ReportRepository(db_path)
     r1 = repo.save_report(
-        "u1", _ingested("h1"),
+        "u1",
+        _ingested("h1"),
         ParseOutcome(results=[_result()], unparsed_rows=[]),
-        datetime.date(2026, 1, 10), DateSource.USER_CONFIRMED,
+        datetime.date(2026, 1, 10),
+        DateSource.USER_CONFIRMED,
     )
     note = ExplanationNoteCreate(
-        report_id=r1, user_id="u1", test_id="CBC_HEMOGLOBIN",
+        report_id=r1,
+        user_id="u1",
+        test_id="CBC_HEMOGLOBIN",
         narrative="Hemoglobin is 14.0 g/dL.",
-        source=GenerationSource.INITIAL_GENERATION.value, retried=False,
-        validation_status="VALID", warnings=[], report_ids=[r1],
-        context_fingerprint="fp_concurrent", model_name="m",
+        source=GenerationSource.INITIAL_GENERATION.value,
+        retried=False,
+        validation_status="VALID",
+        warnings=[],
+        report_ids=[r1],
+        context_fingerprint="fp_concurrent",
+        model_name="m",
     )
 
     barrier = threading.Barrier(2)
@@ -129,14 +143,20 @@ def test_task_b_fingerprint_isolation_and_auto_rebuild_safeguard(
     """Unrelated test changes do not stale Hemoglobin; auto-rebuild updates derived memory."""
     repo = ReportRepository(tmp_path / "stale.db")
     r1 = repo.save_report(
-        "u1", _ingested("h1"),
+        "u1",
+        _ingested("h1"),
         ParseOutcome(results=[_result("CBC_HEMOGLOBIN", 14.0)], unparsed_rows=[]),
-        datetime.date(2026, 1, 10), DateSource.USER_CONFIRMED,
+        datetime.date(2026, 1, 10),
+        DateSource.USER_CONFIRMED,
     )
     settings = Settings(_env_file=None, groq_api_key="test-key-not-used")
 
     async def ok_runner(workflow: object, prompt: str) -> object:
-        return {"findings": [{"test_id": "CBC_HEMOGLOBIN", "narrative": "Hemoglobin is 14.0 g/dL."}]}
+        return {
+            "findings": [
+                {"test_id": "CBC_HEMOGLOBIN", "narrative": "Hemoglobin is 14.0 g/dL."}
+            ]
+        }
 
     monkeypatch.setattr(explanation_agent, "_run_workflow_async", ok_runner)
     # Intentionally skip manual rebuild_user_memory(); service auto-rebuilds by default.
@@ -147,9 +167,13 @@ def test_task_b_fingerprint_isolation_and_auto_rebuild_safeguard(
 
     # Adding an unrelated WBC test must NOT invalidate CBC_HEMOGLOBIN's note.
     repo.save_report(
-        "u1", _ingested("h2"),
-        ParseOutcome(results=[_result("CBC_WBC", 7.5, "10^3/uL", 4.0, 11.0)], unparsed_rows=[]),
-        datetime.date(2026, 2, 10), DateSource.USER_CONFIRMED,
+        "u1",
+        _ingested("h2"),
+        ParseOutcome(
+            results=[_result("CBC_WBC", 7.5, "10^3/uL", 4.0, 11.0)], unparsed_rows=[]
+        ),
+        datetime.date(2026, 2, 10),
+        DateSource.USER_CONFIRMED,
     )
     rebuild_user_memory(repo, "u1")
     assert is_explanation_stale(repo, hb_note) is False
@@ -157,7 +181,9 @@ def test_task_b_fingerprint_isolation_and_auto_rebuild_safeguard(
     # Equivalent contexts produce identical fingerprints.
     ctx_a = build_explanation_context(repo, "u1", test_ids=["CBC_HEMOGLOBIN"]).tests[0]
     ctx_b = build_explanation_context(repo, "u1", test_ids=["CBC_HEMOGLOBIN"]).tests[0]
-    assert compute_test_context_fingerprint(ctx_a) == compute_test_context_fingerprint(ctx_b)
+    assert compute_test_context_fingerprint(ctx_a) == compute_test_context_fingerprint(
+        ctx_b
+    )
     assert hb_note.report_ids == [r1]
 
 
@@ -165,14 +191,33 @@ def test_task_c_cross_user_report_ids_and_spoofed_json_rejected(tmp_path: Path) 
     """Mixing another user's report_id in report_ids or spoofing JSON user_id is blocked."""
     db_path = tmp_path / "auth.db"
     repo = ReportRepository(db_path)
-    u1_r = repo.save_report("u1", _ingested("h1"), ParseOutcome(results=[_result()], unparsed_rows=[]), datetime.date(2026, 1, 10), DateSource.USER_CONFIRMED)
-    u2_r = repo.save_report("u2", _ingested("h2"), ParseOutcome(results=[_result()], unparsed_rows=[]), datetime.date(2026, 1, 10), DateSource.USER_CONFIRMED)
+    u1_r = repo.save_report(
+        "u1",
+        _ingested("h1"),
+        ParseOutcome(results=[_result()], unparsed_rows=[]),
+        datetime.date(2026, 1, 10),
+        DateSource.USER_CONFIRMED,
+    )
+    u2_r = repo.save_report(
+        "u2",
+        _ingested("h2"),
+        ParseOutcome(results=[_result()], unparsed_rows=[]),
+        datetime.date(2026, 1, 10),
+        DateSource.USER_CONFIRMED,
+    )
 
     mixed_note = ExplanationNoteCreate(
-        report_id=u1_r, user_id="u1", test_id="CBC_HEMOGLOBIN", narrative="Mixed.",
-        source=GenerationSource.INITIAL_GENERATION.value, retried=False,
-        validation_status="VALID", warnings=[], report_ids=[u1_r, u2_r],
-        context_fingerprint="fp_mix", model_name="m",
+        report_id=u1_r,
+        user_id="u1",
+        test_id="CBC_HEMOGLOBIN",
+        narrative="Mixed.",
+        source=GenerationSource.INITIAL_GENERATION.value,
+        retried=False,
+        validation_status="VALID",
+        warnings=[],
+        report_ids=[u1_r, u2_r],
+        context_fingerprint="fp_mix",
+        model_name="m",
     )
     with pytest.raises(ReportNotFoundError):
         repo.save_explanation_notes("u1", [mixed_note])
@@ -186,12 +231,19 @@ def test_task_c_cross_user_report_ids_and_spoofed_json_rejected(tmp_path: Path) 
                 "VALUES (?, ?, 'm', '2026-01-10T00:00:00Z');",
                 (
                     u1_r,
-                    json.dumps({
-                        "user_id": "u2", "test_id": "CBC_HEMOGLOBIN", "narrative": "Spoof",
-                        "source": "INITIAL_GENERATION", "retried": False,
-                        "validation_status": "VALID", "warnings": [],
-                        "report_ids": [u1_r], "context_fingerprint": "fp",
-                    }),
+                    json.dumps(
+                        {
+                            "user_id": "u2",
+                            "test_id": "CBC_HEMOGLOBIN",
+                            "narrative": "Spoof",
+                            "source": "INITIAL_GENERATION",
+                            "retried": False,
+                            "validation_status": "VALID",
+                            "warnings": [],
+                            "report_ids": [u1_r],
+                            "context_fingerprint": "fp",
+                        }
+                    ),
                 ),
             )
     finally:
@@ -207,13 +259,26 @@ def test_task_d_corrupted_and_incomplete_json_rows_do_not_crash_retrieval(
     """Malformed or incomplete analysis_notes rows are skipped safely without hiding valid notes."""
     db_path = tmp_path / "corrupt.db"
     repo = ReportRepository(db_path)
-    r1 = repo.save_report("u1", _ingested("h1"), ParseOutcome(results=[_result()], unparsed_rows=[]), datetime.date(2026, 1, 10), DateSource.USER_CONFIRMED)
+    r1 = repo.save_report(
+        "u1",
+        _ingested("h1"),
+        ParseOutcome(results=[_result()], unparsed_rows=[]),
+        datetime.date(2026, 1, 10),
+        DateSource.USER_CONFIRMED,
+    )
 
     valid_note = ExplanationNoteCreate(
-        report_id=r1, user_id="u1", test_id="CBC_HEMOGLOBIN", narrative="Valid note.",
-        source=GenerationSource.INITIAL_GENERATION.value, retried=False,
-        validation_status="VALID", warnings=[], report_ids=[r1],
-        context_fingerprint="fp_ok", model_name="m",
+        report_id=r1,
+        user_id="u1",
+        test_id="CBC_HEMOGLOBIN",
+        narrative="Valid note.",
+        source=GenerationSource.INITIAL_GENERATION.value,
+        retried=False,
+        validation_status="VALID",
+        warnings=[],
+        report_ids=[r1],
+        context_fingerprint="fp_ok",
+        model_name="m",
     )
     repo.save_explanation_notes("u1", [valid_note])
 
@@ -224,7 +289,7 @@ def test_task_d_corrupted_and_incomplete_json_rows_do_not_crash_retrieval(
                 "INSERT INTO analysis_notes (report_id, summary_text, model_name, created_at) VALUES "
                 "(?, 'not valid json', 'm', '2026-01-10T00:00:00Z'),"
                 "(?, '[]', 'm', '2026-01-10T00:00:00Z'),"
-                "(?, '{\"user_id\": \"u1\", \"narrative\": \"missing fields\"}', 'm', '2026-01-10T00:00:00Z');",
+                '(?, \'{"user_id": "u1", "narrative": "missing fields"}\', \'m\', \'2026-01-10T00:00:00Z\');',
                 (r1, r1, r1),
             )
     finally:
@@ -254,18 +319,34 @@ def test_task_e_safety_and_overclaim_statements_are_blocked(
     """Unsupported diagnoses, causal claims, treatments, overclaims, and UNKNOWN-as-NORMAL block."""
     repo = ReportRepository(tmp_path / "safety.db")
     repo.save_report(
-        "u1", _ingested("h1"),
+        "u1",
+        _ingested("h1"),
         ParseOutcome(
-            results=[_result("CBC_HEMOGLOBIN", 14.0, "g/dL", None, None, RangeType.MISSING, ResultStatus.UNKNOWN)],
+            results=[
+                _result(
+                    "CBC_HEMOGLOBIN",
+                    14.0,
+                    "g/dL",
+                    None,
+                    None,
+                    RangeType.MISSING,
+                    ResultStatus.UNKNOWN,
+                )
+            ],
             unparsed_rows=[],
         ),
-        datetime.date(2026, 1, 10), DateSource.USER_CONFIRMED,
+        datetime.date(2026, 1, 10),
+        DateSource.USER_CONFIRMED,
     )
     rebuild_user_memory(repo, "u1")
     ctx = build_explanation_context(repo, "u1")
 
     res = validate_explanation_claims(
-        ExplanationResponse(findings=[ExplanationFinding(test_id="CBC_HEMOGLOBIN", narrative=unsafe_narrative)]),
+        ExplanationResponse(
+            findings=[
+                ExplanationFinding(test_id="CBC_HEMOGLOBIN", narrative=unsafe_narrative)
+            ]
+        ),
         ctx,
     )
     assert res.is_valid is False

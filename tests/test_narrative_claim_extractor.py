@@ -72,7 +72,12 @@ def test_reference_range_extraction_two_sided_one_sided_and_phrases() -> None:
     two = _extract_one("The reference range is 12–16 g/dL.")
     assert len(two.reference_range_claims) == 1
     r = two.reference_range_claims[0]
-    assert (r.low, r.high, r.range_type, r.unit_text) == (12.0, 16.0, RangeType.TWO_SIDED, "g/dL")
+    assert (r.low, r.high, r.range_type, r.unit_text) == (
+        12.0,
+        16.0,
+        RangeType.TWO_SIDED,
+        "g/dL",
+    )
 
     upper = _extract_one("Desirable is < 200 mg/dL.")
     assert upper.reference_range_claims[0].range_type == RangeType.UPPER_ONLY
@@ -128,7 +133,9 @@ def test_extract_claims_preserves_test_id_association_for_multiple_findings() ->
     """Claims from multiple findings stay strictly isolated to their own test_id."""
     response = ExplanationResponse(
         findings=[
-            ExplanationFinding(test_id="CBC_HEMOGLOBIN", narrative="Hemoglobin is 14.0 g/dL."),
+            ExplanationFinding(
+                test_id="CBC_HEMOGLOBIN", narrative="Hemoglobin is 14.0 g/dL."
+            ),
             ExplanationFinding(test_id="CBC_WBC", narrative="WBC is 7.5 10^3/uL."),
         ]
     )

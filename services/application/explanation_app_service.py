@@ -10,8 +10,10 @@ from agents.explanation_service import (
 from agents.report_explanation_service import (
     EmptyReportContextError,
     ExcludedReportError,
-    generate_report_explanation as run_report_explanation,
     is_report_explanation_stale,
+)
+from agents.report_explanation_service import (
+    generate_report_explanation as run_report_explanation,
 )
 from api.schemas.common import PaginationMeta
 from api.schemas.explanations import (
@@ -119,8 +121,12 @@ class ExplanationAppService:
         if not test_id:
             seen_ids = {n.id for n in all_notes}
             for rep in self.repository.list_reports(user_id):
-                for note in self.repository.get_explanations_for_report(user_id, rep.id):
-                    if note.id not in seen_ids and (source is None or note.source == source):
+                for note in self.repository.get_explanations_for_report(
+                    user_id, rep.id
+                ):
+                    if note.id not in seen_ids and (
+                        source is None or note.source == source
+                    ):
                         all_notes.append(note)
                         seen_ids.add(note.id)
 
@@ -183,7 +189,9 @@ class ExplanationAppService:
         )
 
     def _user_report_dates(self, user_id: str) -> dict[int, datetime.date]:
-        return {rep.id: rep.report_date for rep in self.repository.list_reports(user_id)}
+        return {
+            rep.id: rep.report_date for rep in self.repository.list_reports(user_id)
+        }
 
     def _to_view(
         self,
@@ -191,9 +199,7 @@ class ExplanationAppService:
         report_dates_map: dict[int, datetime.date],
     ) -> ExplanationNoteView:
         dates = [
-            report_dates_map[rid]
-            for rid in note.report_ids
-            if rid in report_dates_map
+            report_dates_map[rid] for rid in note.report_ids if rid in report_dates_map
         ]
         return ExplanationNoteView(
             id=note.id,
@@ -211,8 +217,6 @@ class ExplanationAppService:
             created_at=note.created_at,
             disclaimer=MEDICAL_DISCLAIMER,
         )
-
-    # ---- Report-Centric Explanations (Phase 6J-B) ----
 
     def list_report_summaries(self, user_id: str) -> list[ReportExplanationListItem]:
         """List all user reports with stable labels and report-explanation status."""
@@ -279,12 +283,18 @@ class ExplanationAppService:
             trend_label: str | None = None
             if res.test_id is not None and not rep.is_excluded:
                 pts = self.repository.get_user_test_history(user_id, res.test_id)
-                prior = [p for p in pts if (p.report_date, p.report_id) < (rep.report_date, rep.id)]
+                prior = [
+                    p
+                    for p in pts
+                    if (p.report_date, p.report_id) < (rep.report_date, rep.id)
+                ]
                 if prior:
                     prev_val = prior[-1].value
                     prev_date = prior[-1].report_date
                 changes = self.repository.get_change_log(user_id, test_id=res.test_id)
-                matching_change = next((c for c in changes if c.report_id == rep.id), None)
+                matching_change = next(
+                    (c for c in changes if c.report_id == rep.id), None
+                )
                 if matching_change is not None:
                     trend_label = matching_change.label
 
@@ -392,7 +402,11 @@ class ExplanationAppService:
             raise ResourceNotFoundError(f"Report #{report_id} not found.")
         all_reports = self.repository.list_reports(user_id)
         label = next(
-            (f"Lab Report {idx}" for idx, r in enumerate(all_reports, start=1) if r.id == report_id),
+            (
+                f"Lab Report {idx}"
+                for idx, r in enumerate(all_reports, start=1)
+                if r.id == report_id
+            ),
             f"Lab Report #{report_id}",
         )
         return rep, label
@@ -401,6 +415,12 @@ class ExplanationAppService:
         self,
         note: StoredReportExplanation,
     ) -> ReportExplanationView:
+        patient_limitations: list[str] = []
+        if note.source.upper() == "DETERMINISTIC_FALLBACK":
+            patient_limitations.append(
+                "Automated AI narrative validation fell back to deterministic mode; "
+                "showing verified laboratory facts and curated educational reference information only."
+            )
         return ReportExplanationView(
             id=note.id,
             report_id=note.report_id,
@@ -410,6 +430,7 @@ class ExplanationAppService:
             retried=note.retried,
             validation_status=note.validation_status,
             warnings=list(note.warnings),
+            patient_limitations=patient_limitations,
             findings=list(note.findings),
             report_ids=list(note.report_ids),
             is_stale=is_report_explanation_stale(self.repository, note),

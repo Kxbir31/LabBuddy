@@ -23,9 +23,7 @@ SCANNED_PDF_MESSAGE = (
 logger = logging.getLogger(__name__)
 
 
-def ingest_report(
-    file_path: Path, settings: Settings | None = None
-) -> IngestedReport:
+def ingest_report(file_path: Path, settings: Settings | None = None) -> IngestedReport:
     """Validate, hash, and extract raw text, rows, and metadata from a PDF."""
     active_settings = settings or get_settings()
 

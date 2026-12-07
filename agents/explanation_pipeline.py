@@ -172,7 +172,9 @@ def run_explanation_pipeline(
     except (ExplanationApiError, InvalidExplanationResponseError) as exc:
         logger.warning("Initial explanation generation failed: %s", type(exc).__name__)
         return _fallback_result(
-            context, retried=False, error_category=PipelineErrorCategory.INITIAL_GENERATION_FAILED
+            context,
+            retried=False,
+            error_category=PipelineErrorCategory.INITIAL_GENERATION_FAILED,
         )
 
     try:
@@ -180,7 +182,9 @@ def run_explanation_pipeline(
     except (ValueError, ValidationError) as exc:
         logger.warning("Initial explanation validation errored: %s", type(exc).__name__)
         return _fallback_result(
-            context, retried=False, error_category=PipelineErrorCategory.INITIAL_VALIDATION_FAILED
+            context,
+            retried=False,
+            error_category=PipelineErrorCategory.INITIAL_VALIDATION_FAILED,
         )
 
     if initial_validation.is_valid:
@@ -192,7 +196,9 @@ def run_explanation_pipeline(
             warnings=_collect_warnings(initial_validation),
         )
 
-    logger.info("Initial explanation failed validation; running single corrective retry.")
+    logger.info(
+        "Initial explanation failed validation; running single corrective retry."
+    )
     try:
         retry_response = generate_explanation(
             context,

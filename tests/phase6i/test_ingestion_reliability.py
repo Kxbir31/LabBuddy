@@ -27,15 +27,25 @@ def _build_digital_pdf(lines: list[str]) -> bytes:
 
 
 def _setup(tmp_path: Path) -> tuple[TestClient, str, str]:
-    settings = AppSettings(database_path=str(tmp_path / "ingest.db"), environment="test")
+    settings = AppSettings(
+        database_path=str(tmp_path / "ingest.db"), environment="test"
+    )
     client = TestClient(create_app(settings), raise_server_exceptions=False)
     r1 = client.post(
         "/api/v1/auth/register",
-        json={"email": "i1@example.com", "password": "Password123!", "full_name": "I One"},
+        json={
+            "email": "i1@example.com",
+            "password": "Password123!",
+            "full_name": "I One",
+        },
     )
     r2 = client.post(
         "/api/v1/auth/register",
-        json={"email": "i2@example.com", "password": "Password123!", "full_name": "I Two"},
+        json={
+            "email": "i2@example.com",
+            "password": "Password123!",
+            "full_name": "I Two",
+        },
     )
     return client, r1.json()["data"]["access_token"], r2.json()["data"]["access_token"]
 

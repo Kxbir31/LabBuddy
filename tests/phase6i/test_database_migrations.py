@@ -22,10 +22,10 @@ from database.schema import (
 from memory.memory_service import rebuild_user_memory
 from services.result_schemas import (
     ExtractionMethod,
-    ParseOutcome,
-    ParseStatus,
     ParsedRange,
     ParsedResult,
+    ParseOutcome,
+    ParseStatus,
     RangeType,
     ResultStatus,
     SourceInfo,
@@ -215,7 +215,9 @@ def test_initialize_schema_rolls_back_on_failure(tmp_path: Path) -> None:
         conn.execute("BEGIN;")
         with pytest.raises(sqlite3.OperationalError):
             try:
-                conn.execute("CREATE TABLE temp_migration_check (id INTEGER PRIMARY KEY);")
+                conn.execute(
+                    "CREATE TABLE temp_migration_check (id INTEGER PRIMARY KEY);"
+                )
                 conn.execute("INVALID SQL STATEMENT;")
                 conn.commit()
             except Exception:

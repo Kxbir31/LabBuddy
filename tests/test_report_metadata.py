@@ -87,12 +87,20 @@ def test_find_report_date_sets_is_ambiguous_flag() -> None:
 def test_get_trusted_report_date_policy() -> None:
     """Trusted date returns date only when present and unambiguous."""
     clear = ReportMetadata(
-        report_date=LabeledDate(value=datetime.date(2026, 4, 25), label="collection date", is_ambiguous=False),
-        lab_name=None, page_count=1,
+        report_date=LabeledDate(
+            value=datetime.date(2026, 4, 25),
+            label="collection date",
+            is_ambiguous=False,
+        ),
+        lab_name=None,
+        page_count=1,
     )
     ambiguous = ReportMetadata(
-        report_date=LabeledDate(value=datetime.date(2026, 4, 3), label="collection date", is_ambiguous=True),
-        lab_name=None, page_count=1,
+        report_date=LabeledDate(
+            value=datetime.date(2026, 4, 3), label="collection date", is_ambiguous=True
+        ),
+        lab_name=None,
+        page_count=1,
     )
     missing = ReportMetadata(report_date=None, lab_name=None, page_count=1)
     assert get_trusted_report_date(clear) == datetime.date(2026, 4, 25)

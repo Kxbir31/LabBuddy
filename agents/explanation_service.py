@@ -78,7 +78,9 @@ def _build_note_creates(
                 warnings=test_warnings,
                 report_ids=[obs.report_id for obs in test_ctx.observations],
                 context_fingerprint=compute_test_context_fingerprint(test_ctx),
-                error_category=result.error_category.value if result.error_category else None,
+                error_category=result.error_category.value
+                if result.error_category
+                else None,
                 model_name=model_name,
                 schema_version=SCHEMA_VERSION,
             )
@@ -125,4 +127,6 @@ def is_explanation_stale(
             return True
         current_test_ctx = fresh_context.tests[0]
 
-    return compute_test_context_fingerprint(current_test_ctx) != note.context_fingerprint
+    return (
+        compute_test_context_fingerprint(current_test_ctx) != note.context_fingerprint
+    )

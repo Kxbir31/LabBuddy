@@ -15,10 +15,10 @@ from database.repository import ReportRepository
 from memory.memory_service import rebuild_user_memory
 from services.result_schemas import (
     ExtractionMethod,
-    ParseOutcome,
-    ParseStatus,
     ParsedRange,
     ParsedResult,
+    ParseOutcome,
+    ParseStatus,
     RangeType,
     ResultStatus,
     SourceInfo,
@@ -43,11 +43,19 @@ def _setup(tmp_path: Path) -> tuple[TestClient, Path, str, str]:
     client = TestClient(create_app(settings), raise_server_exceptions=False)
     r1 = client.post(
         "/api/v1/auth/register",
-        json={"email": "a1@example.com", "password": "Password123!", "full_name": "A One"},
+        json={
+            "email": "a1@example.com",
+            "password": "Password123!",
+            "full_name": "A One",
+        },
     )
     r2 = client.post(
         "/api/v1/auth/register",
-        json={"email": "a2@example.com", "password": "Password123!", "full_name": "A Two"},
+        json={
+            "email": "a2@example.com",
+            "password": "Password123!",
+            "full_name": "A Two",
+        },
     )
     return (
         client,
@@ -139,7 +147,9 @@ def test_unit_mismatch_prevents_numeric_comparison(tmp_path: Path) -> None:
 
     repo = ReportRepository(db_path)
 
-    def _save(file_hash: str, dt: datetime.date, val: float, unit: str, norm_unit: str) -> None:
+    def _save(
+        file_hash: str, dt: datetime.date, val: float, unit: str, norm_unit: str
+    ) -> None:
         ingested = IngestedReport(
             file_name=f"{file_hash}.pdf",
             file_hash=file_hash,
@@ -158,12 +168,22 @@ def test_unit_mismatch_prevents_numeric_comparison(tmp_path: Path) -> None:
                     unit=unit,
                     unit_normalized=norm_unit,
                     value_canonical=val,
-                    reference=ParsedRange(original_text="13-17", range_type=RangeType.TWO_SIDED, low=13.0, high=17.0),
+                    reference=ParsedRange(
+                        original_text="13-17",
+                        range_type=RangeType.TWO_SIDED,
+                        low=13.0,
+                        high=17.0,
+                    ),
                     ref_low_canonical=13.0,
                     ref_high_canonical=17.0,
                     status=ResultStatus.NORMAL,
                     parse_status=ParseStatus.VERIFIED,
-                    source=SourceInfo(page_number=1, position=1, method=ExtractionMethod.TEXT_LINE, raw_text="hb"),
+                    source=SourceInfo(
+                        page_number=1,
+                        position=1,
+                        method=ExtractionMethod.TEXT_LINE,
+                        raw_text="hb",
+                    ),
                 )
             ],
             unparsed_rows=[],

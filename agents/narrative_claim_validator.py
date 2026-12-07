@@ -32,6 +32,7 @@ from agents.narrative_validation_schemas import (
     NarrativeValidationResult,
     ValidationIssue,
     ValidationStatus,
+    WarningCategory,
 )
 from services.range_parser import parse_reference_range
 from services.result_schemas import ParsedRange, RangeType, ResultStatus
@@ -146,6 +147,27 @@ def _matches_decimal(
     return any(abs(target - cand) <= tolerance for cand in candidates)
 
 
+def _classify_warning_category(
+    category: str, severity: IssueSeverity, message: str
+) -> WarningCategory:
+    msg_low = message.lower()
+    if category == ClaimCategory.SAFETY_LANGUAGE:
+        return WarningCategory.UNSUPPORTED_MEDICAL_CLAIM
+    if category == ClaimCategory.UNIT:
+        return WarningCategory.UNIT_MISMATCH
+    if category in {ClaimCategory.REFERENCE_RANGE, ClaimCategory.RANGE_CONSISTENCY}:
+        return WarningCategory.REFERENCE_RANGE_MISMATCH
+    if category in {ClaimCategory.TREND, ClaimCategory.PERSISTENCE} or "change" in msg_low:
+        return WarningCategory.HISTORICAL_COMPARISON_MISMATCH
+    if "ambiguous" in msg_low or severity == IssueSeverity.WARN:
+        return WarningCategory.AMBIGUOUS_VALUE
+    if "unknown" in msg_low or "missing" in msg_low or "not provided" in msg_low:
+        return WarningCategory.MISSING_CONTEXT
+    if "belongs to" in msg_low or "unknown test" in msg_low:
+        return WarningCategory.TEST_IDENTITY_MISMATCH
+    return WarningCategory.FACT_MISMATCH
+
+
 def _issue(
     test_id: str,
     severity: IssueSeverity,
@@ -158,6 +180,7 @@ def _issue(
         test_id=test_id,
         severity=severity,
         category=category,
+        warning_category=_classify_warning_category(category, severity, message),
         matched_text=matched_text,
         message=message,
         requires_retry=severity == IssueSeverity.BLOCK,
@@ -165,7 +188,10 @@ def _issue(
 
 
 def _find_other_test_with_number(
-    target: Decimal, kind: NumericKind, current_id: str, all_facts: dict[str, TestAllowedFacts]
+    target: Decimal,
+    kind: NumericKind,
+    current_id: str,
+    all_facts: dict[str, TestAllowedFacts],
 ) -> str | None:
     """Return another test's display_name if target appears in that test's facts."""
     tol = PERCENT_TOLERANCE if kind == NumericKind.PERCENTAGE else EXACT_FLOAT_TOLERANCE
@@ -193,15 +219,26 @@ def _validate_numeric(
     dec = _to_decimal(claim.value)
     if dec is None:
         return _issue(
-            facts.test_id, IssueSeverity.WARN, ClaimCategory.NUMERIC,
-            claim.matched_text, "Could not parse numeric claim cleanly.",
+            facts.test_id,
+            IssueSeverity.WARN,
+            ClaimCategory.NUMERIC,
+            claim.matched_text,
+            "Could not parse numeric claim cleanly.",
         )
 
     if claim.kind == NumericKind.PERCENTAGE:
         if _matches_decimal(dec, facts.percent_changes, PERCENT_TOLERANCE):
             return None
+        if (
+            not claim.has_change_cue
+            and "%" in facts.allowed_units
+            and _matches_decimal(dec, facts.measurement_values, PERCENT_TOLERANCE)
+        ):
+            return None
         return _issue(
-            facts.test_id, IssueSeverity.BLOCK, ClaimCategory.NUMERIC,
+            facts.test_id,
+            IssueSeverity.BLOCK,
+            ClaimCategory.NUMERIC,
             claim.matched_text,
             f"Percentage {claim.matched_text} does not match any computed change for {facts.display_name}.",
         )
@@ -210,7 +247,9 @@ def _validate_numeric(
         if _matches_decimal(dec, facts.absolute_changes, EXACT_FLOAT_TOLERANCE):
             return None
         return _issue(
-            facts.test_id, IssueSeverity.BLOCK, ClaimCategory.NUMERIC,
+            facts.test_id,
+            IssueSeverity.BLOCK,
+            ClaimCategory.NUMERIC,
             claim.matched_text,
             f"Change {claim.matched_text} does not match any computed change for {facts.display_name}.",
         )
@@ -219,16 +258,33 @@ def _validate_numeric(
         if _matches_decimal(dec, facts.count_values, Decimal("0")):
             return None
         return _issue(
-            facts.test_id, IssueSeverity.BLOCK, ClaimCategory.NUMERIC,
+            facts.test_id,
+            IssueSeverity.BLOCK,
+            ClaimCategory.NUMERIC,
             claim.matched_text,
             f"Count {claim.matched_text} does not match profile counts for {facts.display_name}.",
         )
 
     if _matches_decimal(dec, facts.measurement_values, EXACT_FLOAT_TOLERANCE):
         return None
+    snippet_lower = claim.context_snippet.lower()
+    if any(
+        cue in snippet_lower
+        for cue in ("limit", "threshold", "cutoff", "reference", "upper", "lower")
+    ):
+        ref_bounds = [
+            b
+            for pr in facts.allowed_ranges
+            for b in (_to_decimal(pr.low), _to_decimal(pr.high))
+            if b is not None
+        ]
+        if _matches_decimal(dec, ref_bounds, EXACT_FLOAT_TOLERANCE):
+            return None
     if claim.is_ambiguous:
         return _issue(
-            facts.test_id, IssueSeverity.WARN, ClaimCategory.NUMERIC,
+            facts.test_id,
+            IssueSeverity.WARN,
+            ClaimCategory.NUMERIC,
             claim.matched_text,
             f"Ambiguous number {claim.matched_text} is not verified for {facts.display_name}.",
         )
@@ -236,7 +292,9 @@ def _validate_numeric(
     other = _find_other_test_with_number(dec, claim.kind, facts.test_id, all_facts)
     hint = f" (it belongs to {other})" if other else ""
     return _issue(
-        facts.test_id, IssueSeverity.BLOCK, ClaimCategory.NUMERIC,
+        facts.test_id,
+        IssueSeverity.BLOCK,
+        ClaimCategory.NUMERIC,
         claim.matched_text,
         f"Value {claim.matched_text} is not in {facts.display_name} facts{hint}. Use only facts for {facts.display_name}.",
     )
@@ -248,7 +306,9 @@ def _validate_unit(claim: UnitClaim, facts: TestAllowedFacts) -> ValidationIssue
     if norm and norm in facts.allowed_units:
         return None
     return _issue(
-        facts.test_id, IssueSeverity.BLOCK, ClaimCategory.UNIT,
+        facts.test_id,
+        IssueSeverity.BLOCK,
+        ClaimCategory.UNIT,
         claim.matched_text,
         f"Unit '{claim.unit_text}' does not match any unit recorded for {facts.display_name}.",
     )
@@ -258,14 +318,18 @@ def _validate_date(claim: DateClaim, facts: TestAllowedFacts) -> ValidationIssue
     """Validate a DateClaim against report dates for this test."""
     if claim.is_ambiguous or claim.parsed_date is None:
         return _issue(
-            facts.test_id, IssueSeverity.WARN, ClaimCategory.DATE,
+            facts.test_id,
+            IssueSeverity.WARN,
+            ClaimCategory.DATE,
             claim.matched_text,
             f"Date '{claim.matched_text}' is ambiguous and cannot be verified.",
         )
     if claim.parsed_date in facts.allowed_dates:
         return None
     return _issue(
-        facts.test_id, IssueSeverity.BLOCK, ClaimCategory.DATE,
+        facts.test_id,
+        IssueSeverity.BLOCK,
+        ClaimCategory.DATE,
         claim.matched_text,
         f"Date {claim.parsed_date.isoformat()} does not match any report date for {facts.display_name}.",
     )
@@ -288,25 +352,32 @@ def _validate_range(
         return None
     if claim.range_type in (RangeType.MISSING, RangeType.UNPARSEABLE):
         return _issue(
-            facts.test_id, IssueSeverity.WARN, ClaimCategory.REFERENCE_RANGE,
+            facts.test_id,
+            IssueSeverity.WARN,
+            ClaimCategory.REFERENCE_RANGE,
             claim.matched_text,
             f"Reference range wording '{claim.matched_text}' could not be parsed cleanly.",
         )
 
     usable_ranges = [
-        r for r in facts.allowed_ranges
+        r
+        for r in facts.allowed_ranges
         if r.range_type not in (RangeType.MISSING, RangeType.UNPARSEABLE)
     ]
     if not usable_ranges:
         return _issue(
-            facts.test_id, IssueSeverity.BLOCK, ClaimCategory.REFERENCE_RANGE,
+            facts.test_id,
+            IssueSeverity.BLOCK,
+            ClaimCategory.REFERENCE_RANGE,
             claim.matched_text,
             f"No valid reference range exists for {facts.display_name}; cannot state '{claim.matched_text}'.",
         )
     if any(_range_matches(claim, r) for r in usable_ranges):
         return None
     return _issue(
-        facts.test_id, IssueSeverity.BLOCK, ClaimCategory.REFERENCE_RANGE,
+        facts.test_id,
+        IssueSeverity.BLOCK,
+        ClaimCategory.REFERENCE_RANGE,
         claim.matched_text,
         f"Reference range '{claim.matched_text}' does not match any stored range for {facts.display_name}.",
     )
@@ -318,20 +389,29 @@ def _validate_status(
     """Validate a StatusClaim against stored statuses for this test."""
     if claim.normalized_status is None:
         return _issue(
-            facts.test_id, IssueSeverity.WARN, ClaimCategory.STATUS,
+            facts.test_id,
+            IssueSeverity.WARN,
+            ClaimCategory.STATUS,
             claim.matched_text,
             f"Status term '{claim.matched_text}' is ambiguous.",
         )
-    if ResultStatus.UNKNOWN in facts.allowed_statuses and len(facts.allowed_statuses) == 1:
+    if (
+        ResultStatus.UNKNOWN in facts.allowed_statuses
+        and len(facts.allowed_statuses) == 1
+    ):
         return _issue(
-            facts.test_id, IssueSeverity.BLOCK, ClaimCategory.STATUS,
+            facts.test_id,
+            IssueSeverity.BLOCK,
+            ClaimCategory.STATUS,
             claim.matched_text,
             f"Stored status for {facts.display_name} is UNKNOWN and cannot be described as {claim.normalized_status.value}.",
         )
     if claim.normalized_status in facts.allowed_statuses:
         return None
     return _issue(
-        facts.test_id, IssueSeverity.BLOCK, ClaimCategory.STATUS,
+        facts.test_id,
+        IssueSeverity.BLOCK,
+        ClaimCategory.STATUS,
         claim.matched_text,
         f"Status '{claim.matched_text}' ({claim.normalized_status.value}) is not supported for {facts.display_name}.",
     )
@@ -346,7 +426,8 @@ def _select_transitions_for_trend(
             d_min = min(claim.sentence_dates)
             d_max = max(claim.sentence_dates)
             matched = [
-                t for t in facts.transitions
+                t
+                for t in facts.transitions
                 if t.previous_date >= d_min and t.current_date <= d_max
             ]
             return matched, True
@@ -357,18 +438,27 @@ def _select_transitions_for_trend(
         if len(claim.sentence_months) >= 2:
             m1, m2 = claim.sentence_months[0], claim.sentence_months[-1]
             matched = [
-                t for t in facts.transitions
+                t
+                for t in facts.transitions
                 if (t.previous_date.month == m1 and t.current_date.month == m2)
-                or (m1 < m2 and m1 <= t.previous_date.month and t.current_date.month <= m2)
+                or (
+                    m1 < m2
+                    and m1 <= t.previous_date.month
+                    and t.current_date.month <= m2
+                )
             ]
             return matched, True
         target_month = claim.sentence_months[0]
-        return [t for t in facts.transitions if t.current_date.month == target_month], True
+        return [
+            t for t in facts.transitions if t.current_date.month == target_month
+        ], True
 
     return facts.transitions, False
 
 
-def _transition_supports_trend(transition: TransitionContext, trend: str | None) -> bool:
+def _transition_supports_trend(
+    transition: TransitionContext, trend: str | None
+) -> bool:
     """Return True if a single TransitionContext supports the normalized trend."""
     if trend == "increased":
         return transition.absolute_change is not None and transition.absolute_change > 0
@@ -390,13 +480,17 @@ def _validate_trend(
     trend = claim.normalized_trend
     if trend == "stable":
         return _issue(
-            facts.test_id, IssueSeverity.WARN, ClaimCategory.TREND,
+            facts.test_id,
+            IssueSeverity.WARN,
+            ClaimCategory.TREND,
             claim.matched_text,
             "Stability is not an authoritative Phase 4 label; use supplied transition labels.",
         )
     if not facts.transitions:
         return _issue(
-            facts.test_id, IssueSeverity.BLOCK, ClaimCategory.TREND,
+            facts.test_id,
+            IssueSeverity.BLOCK,
+            ClaimCategory.TREND,
             claim.matched_text,
             f"No longitudinal transitions exist for {facts.display_name} to support '{claim.matched_text}'.",
         )
@@ -404,7 +498,9 @@ def _validate_trend(
     selected, is_date_bound = _select_transitions_for_trend(claim, facts)
     if is_date_bound and not selected:
         return _issue(
-            facts.test_id, IssueSeverity.BLOCK, ClaimCategory.TREND,
+            facts.test_id,
+            IssueSeverity.BLOCK,
+            ClaimCategory.TREND,
             claim.matched_text,
             f"No transition for {facts.display_name} matches the dates in '{claim.matched_text}'.",
         )
@@ -417,7 +513,9 @@ def _validate_trend(
         if ok:
             return None
         return _issue(
-            facts.test_id, IssueSeverity.BLOCK, ClaimCategory.TREND,
+            facts.test_id,
+            IssueSeverity.BLOCK,
+            ClaimCategory.TREND,
             claim.matched_text,
             f"Persistent abnormal trend '{claim.matched_text}' is not supported by consecutive observations for {facts.display_name}.",
         )
@@ -426,7 +524,9 @@ def _validate_trend(
         if selected[-1].label == "returned_to_normal":
             return None
         return _issue(
-            facts.test_id, IssueSeverity.BLOCK, ClaimCategory.TREND,
+            facts.test_id,
+            IssueSeverity.BLOCK,
+            ClaimCategory.TREND,
             claim.matched_text,
             f"Trend '{claim.matched_text}' is not supported by the target observation sequence for {facts.display_name}.",
         )
@@ -436,12 +536,16 @@ def _validate_trend(
         return None
     if not any(matches):
         return _issue(
-            facts.test_id, IssueSeverity.BLOCK, ClaimCategory.TREND,
+            facts.test_id,
+            IssueSeverity.BLOCK,
+            ClaimCategory.TREND,
             claim.matched_text,
             f"Trend '{claim.matched_text}' is not supported by the bound transition(s) for {facts.display_name}.",
         )
     return _issue(
-        facts.test_id, IssueSeverity.WARN, ClaimCategory.TREND,
+        facts.test_id,
+        IssueSeverity.WARN,
+        ClaimCategory.TREND,
         claim.matched_text,
         f"Trend '{claim.matched_text}' is ambiguous because historical transitions for {facts.display_name} conflict; specify dates.",
     )
@@ -453,25 +557,33 @@ def _validate_range_consistency(
     """Validate claims about whether historical reference ranges changed over time."""
     if not facts.transitions:
         return _issue(
-            facts.test_id, IssueSeverity.BLOCK, ClaimCategory.RANGE_CONSISTENCY,
+            facts.test_id,
+            IssueSeverity.BLOCK,
+            ClaimCategory.RANGE_CONSISTENCY,
             claim.matched_text,
             f"Only one observation exists for {facts.display_name}; cannot assert '{claim.matched_text}'.",
         )
     if facts.has_missing_or_unparseable_range and not facts.any_range_differs:
         return _issue(
-            facts.test_id, IssueSeverity.WARN, ClaimCategory.RANGE_CONSISTENCY,
+            facts.test_id,
+            IssueSeverity.WARN,
+            ClaimCategory.RANGE_CONSISTENCY,
             claim.matched_text,
             f"Some historical ranges for {facts.display_name} are missing or unparseable; '{claim.matched_text}' cannot be confirmed.",
         )
     if claim.claims_unchanged and facts.any_range_differs:
         return _issue(
-            facts.test_id, IssueSeverity.BLOCK, ClaimCategory.RANGE_CONSISTENCY,
+            facts.test_id,
+            IssueSeverity.BLOCK,
+            ClaimCategory.RANGE_CONSISTENCY,
             claim.matched_text,
             f"Narrative claims reference ranges were unchanged for {facts.display_name}, but historical ranges differed.",
         )
     if not claim.claims_unchanged and not facts.any_range_differs:
         return _issue(
-            facts.test_id, IssueSeverity.BLOCK, ClaimCategory.RANGE_CONSISTENCY,
+            facts.test_id,
+            IssueSeverity.BLOCK,
+            ClaimCategory.RANGE_CONSISTENCY,
             claim.matched_text,
             f"Narrative claims reference ranges differed for {facts.display_name}, but historical ranges were identical.",
         )
@@ -485,7 +597,9 @@ def _validate_persistence(
     profile = facts.profile
     if profile is None:
         return _issue(
-            facts.test_id, IssueSeverity.BLOCK, ClaimCategory.PERSISTENCE,
+            facts.test_id,
+            IssueSeverity.BLOCK,
+            ClaimCategory.PERSISTENCE,
             claim.matched_text,
             f"No longitudinal profile exists for {facts.display_name} to support '{claim.matched_text}'.",
         )
@@ -498,19 +612,29 @@ def _validate_persistence(
         )
         if claim.mentioned_count not in allowed:
             return _issue(
-                facts.test_id, IssueSeverity.BLOCK, ClaimCategory.PERSISTENCE,
+                facts.test_id,
+                IssueSeverity.BLOCK,
+                ClaimCategory.PERSISTENCE,
                 claim.matched_text,
                 f"Count in '{claim.matched_text}' does not match stored profile for {facts.display_name}.",
             )
-    if claim.persistence_kind == "persistence" and profile.times_abnormal <= 1 and profile.streak_length <= 1:
+    if (
+        claim.persistence_kind == "persistence"
+        and profile.times_abnormal <= 1
+        and profile.streak_length <= 1
+    ):
         return _issue(
-            facts.test_id, IssueSeverity.BLOCK, ClaimCategory.PERSISTENCE,
+            facts.test_id,
+            IssueSeverity.BLOCK,
+            ClaimCategory.PERSISTENCE,
             claim.matched_text,
             f"Persistent abnormality '{claim.matched_text}' is not supported for {facts.display_name}.",
         )
     if claim.persistence_kind == "isolation" and profile.times_abnormal > 1:
         return _issue(
-            facts.test_id, IssueSeverity.BLOCK, ClaimCategory.PERSISTENCE,
+            facts.test_id,
+            IssueSeverity.BLOCK,
+            ClaimCategory.PERSISTENCE,
             claim.matched_text,
             f"Isolation claim '{claim.matched_text}' contradicts {profile.times_abnormal} abnormal results.",
         )
@@ -518,7 +642,9 @@ def _validate_persistence(
         t.label == "returned_to_normal" for t in facts.transitions
     ):
         return _issue(
-            facts.test_id, IssueSeverity.BLOCK, ClaimCategory.PERSISTENCE,
+            facts.test_id,
+            IssueSeverity.BLOCK,
+            ClaimCategory.PERSISTENCE,
             claim.matched_text,
             f"Resolution claim '{claim.matched_text}' is not supported by transitions.",
         )
@@ -584,8 +710,10 @@ def _validate_finding_claims(
     has_block = any(i.severity == IssueSeverity.BLOCK for i in issues)
     has_warn = any(i.severity == IssueSeverity.WARN for i in issues)
     status = (
-        ValidationStatus.INVALID if has_block
-        else ValidationStatus.VALID_WITH_WARNINGS if has_warn
+        ValidationStatus.INVALID
+        if has_block
+        else ValidationStatus.VALID_WITH_WARNINGS
+        if has_warn
         else ValidationStatus.VALID
     )
     feedback = [i.message for i in issues if i.severity == IssueSeverity.BLOCK]
@@ -608,15 +736,21 @@ def _check_response_structure(
         if finding.test_id in seen:
             issues.append(
                 _issue(
-                    finding.test_id, IssueSeverity.BLOCK, "STRUCTURE",
-                    finding.test_id, f"Duplicate finding for test_id '{finding.test_id}'.",
+                    finding.test_id,
+                    IssueSeverity.BLOCK,
+                    "STRUCTURE",
+                    finding.test_id,
+                    f"Duplicate finding for test_id '{finding.test_id}'.",
                 )
             )
         elif finding.test_id not in all_facts:
             issues.append(
                 _issue(
-                    finding.test_id, IssueSeverity.BLOCK, "STRUCTURE",
-                    finding.test_id, f"Unexpected test_id '{finding.test_id}' not in context.",
+                    finding.test_id,
+                    IssueSeverity.BLOCK,
+                    "STRUCTURE",
+                    finding.test_id,
+                    f"Unexpected test_id '{finding.test_id}' not in context.",
                 )
             )
         seen.add(finding.test_id)
@@ -625,8 +759,11 @@ def _check_response_structure(
         if tid not in seen:
             issues.append(
                 _issue(
-                    tid, IssueSeverity.BLOCK, "STRUCTURE",
-                    tid, f"Missing finding for expected test_id '{tid}'.",
+                    tid,
+                    IssueSeverity.BLOCK,
+                    "STRUCTURE",
+                    tid,
+                    f"Missing finding for expected test_id '{tid}'.",
                 )
             )
     return issues
@@ -656,8 +793,10 @@ def validate_explanation_claims(
     has_block = any(i.severity == IssueSeverity.BLOCK for i in all_issues)
     has_warn = any(i.severity == IssueSeverity.WARN for i in all_issues)
     status = (
-        ValidationStatus.INVALID if has_block
-        else ValidationStatus.VALID_WITH_WARNINGS if has_warn
+        ValidationStatus.INVALID
+        if has_block
+        else ValidationStatus.VALID_WITH_WARNINGS
+        if has_warn
         else ValidationStatus.VALID
     )
     feedback = [i.message for i in all_issues if i.severity == IssueSeverity.BLOCK]

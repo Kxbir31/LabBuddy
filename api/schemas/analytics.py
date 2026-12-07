@@ -56,8 +56,12 @@ class DashboardData(BaseModel):
     low_results: list[DashboardLatestResultItem] = Field(default_factory=list)
     other_results: list[DashboardLatestResultItem] = Field(default_factory=list)
     normal_results: list[DashboardLatestResultItem] = Field(default_factory=list)
-    latest_abnormal_results: list[DashboardLatestResultItem] = Field(default_factory=list)
-    recently_updated_tests: list[DashboardLatestResultItem] = Field(default_factory=list)
+    latest_abnormal_results: list[DashboardLatestResultItem] = Field(
+        default_factory=list
+    )
+    recently_updated_tests: list[DashboardLatestResultItem] = Field(
+        default_factory=list
+    )
     available_trends: list[DashboardTrendItem] = Field(default_factory=list)
     explanations_total: int = 0
     explanations_stale: int = 0

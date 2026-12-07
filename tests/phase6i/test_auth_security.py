@@ -27,12 +27,18 @@ def _make_client(
     return TestClient(app, raise_server_exceptions=False), db_path
 
 
-def test_only_token_hash_persisted_and_expired_sessions_rejected(tmp_path: Path) -> None:
+def test_only_token_hash_persisted_and_expired_sessions_rejected(
+    tmp_path: Path,
+) -> None:
     """Raw tokens are never stored in DB; expired sessions are rejected with 401."""
     client, db_path = _make_client(tmp_path)
     reg = client.post(
         "/api/v1/auth/register",
-        json={"email": "sec@example.com", "password": "Password123!", "full_name": "Sec User"},
+        json={
+            "email": "sec@example.com",
+            "password": "Password123!",
+            "full_name": "Sec User",
+        },
     )
     assert reg.status_code == 201
     token = reg.json()["data"]["access_token"]
@@ -87,7 +93,11 @@ def test_concurrent_registration_same_email_has_single_winner(tmp_path: Path) ->
     def _register() -> None:
         resp = client.post(
             "/api/v1/auth/register",
-            json={"email": "race@example.com", "password": "Password123!", "full_name": "Race"},
+            json={
+                "email": "race@example.com",
+                "password": "Password123!",
+                "full_name": "Race",
+            },
         )
         with lock:
             statuses.append(resp.status_code)
@@ -107,10 +117,19 @@ def test_concurrent_requests_with_revoked_session_are_rejected(tmp_path: Path) -
     client, _ = _make_client(tmp_path)
     reg = client.post(
         "/api/v1/auth/register",
-        json={"email": "rev@example.com", "password": "Password123!", "full_name": "Rev User"},
+        json={
+            "email": "rev@example.com",
+            "password": "Password123!",
+            "full_name": "Rev User",
+        },
     )
     token = reg.json()["data"]["access_token"]
-    assert client.post("/api/v1/auth/logout", headers={"Authorization": f"Bearer {token}"}).status_code == 200
+    assert (
+        client.post(
+            "/api/v1/auth/logout", headers={"Authorization": f"Bearer {token}"}
+        ).status_code
+        == 200
+    )
 
     codes: list[int] = []
     lock = threading.Lock()

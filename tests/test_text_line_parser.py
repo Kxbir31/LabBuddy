@@ -24,10 +24,7 @@ def test_lines_to_candidates_with_and_without_flag() -> None:
 
 def test_lines_to_candidates_sends_unmatched_digit_lines_to_unparsed() -> None:
     """Lines without digits are skipped; unmatched digit lines go to unparsed."""
-    text = (
-        "Summary Notes Only\n"
-        "12345 Unparseable Line Format\n"
-    )
+    text = "Summary Notes Only\n12345 Unparseable Line Format\n"
     candidates, unparsed = lines_to_candidates(text, page_number=1)
     assert candidates == []
     assert len(unparsed) == 1

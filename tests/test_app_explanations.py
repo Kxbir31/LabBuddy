@@ -36,11 +36,19 @@ def _setup(tmp_path: Path) -> tuple[TestClient, str, str]:
     client = TestClient(app, raise_server_exceptions=False)
     r1 = client.post(
         "/api/v1/auth/register",
-        json={"email": "e1@example.com", "password": "Password123!", "full_name": "E One"},
+        json={
+            "email": "e1@example.com",
+            "password": "Password123!",
+            "full_name": "E One",
+        },
     )
     r2 = client.post(
         "/api/v1/auth/register",
-        json={"email": "e2@example.com", "password": "Password123!", "full_name": "E Two"},
+        json={
+            "email": "e2@example.com",
+            "password": "Password123!",
+            "full_name": "E Two",
+        },
     )
     return client, r1.json()["data"]["access_token"], r2.json()["data"]["access_token"]
 

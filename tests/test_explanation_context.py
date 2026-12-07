@@ -13,10 +13,10 @@ from database.repository import ReportRepository
 from memory.memory_service import rebuild_user_memory
 from services.result_schemas import (
     ExtractionMethod,
-    ParseOutcome,
-    ParseStatus,
     ParsedRange,
     ParsedResult,
+    ParseOutcome,
+    ParseStatus,
     RangeType,
     ResultStatus,
     SourceInfo,
@@ -79,7 +79,9 @@ def _result(
 def test_explanation_response_rejects_blank_narrative_and_test_id() -> None:
     """ExplanationResponse accepts valid findings and rejects empty narratives."""
     valid = ExplanationResponse(
-        findings=[ExplanationFinding(test_id="CBC_HEMOGLOBIN", narrative="Within range.")]
+        findings=[
+            ExplanationFinding(test_id="CBC_HEMOGLOBIN", narrative="Within range.")
+        ]
     )
     assert len(valid.findings) == 1
 
@@ -212,7 +214,9 @@ def test_build_explanation_context_excludes_unverified_and_excluded_reports(
     r_excluded = repo.save_report(
         "u1",
         _ingested("h2"),
-        ParseOutcome(results=[_result(value=10.0, status=ResultStatus.LOW)], unparsed_rows=[]),
+        ParseOutcome(
+            results=[_result(value=10.0, status=ResultStatus.LOW)], unparsed_rows=[]
+        ),
         datetime.date(2026, 2, 10),
         DateSource.USER_CONFIRMED,
     )
@@ -220,7 +224,13 @@ def test_build_explanation_context_excludes_unverified_and_excluded_reports(
         "u1",
         _ingested("h3"),
         ParseOutcome(
-            results=[_result(value=99.0, status=ResultStatus.HIGH, parse_status=ParseStatus.NEEDS_REVIEW)],
+            results=[
+                _result(
+                    value=99.0,
+                    status=ResultStatus.HIGH,
+                    parse_status=ParseStatus.NEEDS_REVIEW,
+                )
+            ],
             unparsed_rows=[],
         ),
         datetime.date(2026, 3, 10),
@@ -266,7 +276,14 @@ def test_build_explanation_context_deduplicates_test_ids_preserving_order(
         ParseOutcome(
             results=[
                 _result(test_id="CBC_HEMOGLOBIN", value=14.0),
-                _result(test_id="CBC_WBC", original_name="WBC", value=7.5, unit="10^3/uL", ref_low=4.0, ref_high=11.0),
+                _result(
+                    test_id="CBC_WBC",
+                    original_name="WBC",
+                    value=7.5,
+                    unit="10^3/uL",
+                    ref_low=4.0,
+                    ref_high=11.0,
+                ),
             ],
             unparsed_rows=[],
         ),
@@ -290,12 +307,18 @@ def test_build_explanation_context_preserves_distinct_canonical_units_per_observ
         update={"unit_normalized": "mmol/L"}
     )
     repo.save_report(
-        "u1", _ingested("h1"), ParseOutcome(results=[first], unparsed_rows=[]),
-        datetime.date(2026, 1, 10), DateSource.USER_CONFIRMED,
+        "u1",
+        _ingested("h1"),
+        ParseOutcome(results=[first], unparsed_rows=[]),
+        datetime.date(2026, 1, 10),
+        DateSource.USER_CONFIRMED,
     )
     repo.save_report(
-        "u1", _ingested("h2"), ParseOutcome(results=[second], unparsed_rows=[]),
-        datetime.date(2026, 2, 10), DateSource.USER_CONFIRMED,
+        "u1",
+        _ingested("h2"),
+        ParseOutcome(results=[second], unparsed_rows=[]),
+        datetime.date(2026, 2, 10),
+        DateSource.USER_CONFIRMED,
     )
 
     context = build_explanation_context(repo, "u1")

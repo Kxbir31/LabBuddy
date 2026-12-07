@@ -22,7 +22,9 @@ def _build_digital_pdf(lines: list[str]) -> bytes:
     return buf.getvalue()
 
 
-def _setup_client_and_users(tmp_path: Path, max_upload_mb: int = 5) -> tuple[TestClient, str, str]:
+def _setup_client_and_users(
+    tmp_path: Path, max_upload_mb: int = 5
+) -> tuple[TestClient, str, str]:
     settings = AppSettings(
         database_path=str(tmp_path / "reports.db"),
         environment="test",
@@ -31,11 +33,19 @@ def _setup_client_and_users(tmp_path: Path, max_upload_mb: int = 5) -> tuple[Tes
     client = TestClient(create_app(settings), raise_server_exceptions=False)
     r1 = client.post(
         "/api/v1/auth/register",
-        json={"email": "u1@example.com", "password": "Password123!", "full_name": "User One"},
+        json={
+            "email": "u1@example.com",
+            "password": "Password123!",
+            "full_name": "User One",
+        },
     )
     r2 = client.post(
         "/api/v1/auth/register",
-        json={"email": "u2@example.com", "password": "Password123!", "full_name": "User Two"},
+        json={
+            "email": "u2@example.com",
+            "password": "Password123!",
+            "full_name": "User Two",
+        },
     )
     return client, r1.json()["data"]["access_token"], r2.json()["data"]["access_token"]
 
@@ -105,7 +115,9 @@ def test_upload_valid_digital_pdf_and_view_results_with_unknown_preserved(
         headers={"Authorization": f"Bearer {tok1}"},
     )
     hb2 = next(
-        r for r in detail2.json()["data"]["extracted_results"] if r["test_id"] == "CBC_HEMOGLOBIN"
+        r
+        for r in detail2.json()["data"]["extracted_results"]
+        if r["test_id"] == "CBC_HEMOGLOBIN"
     )
     assert hb2["status"] == "LOW"
     assert hb2["has_history"] is True
@@ -172,8 +184,18 @@ def test_report_ownership_isolation_exclude_and_delete(tmp_path: Path) -> None:
     report_id = up.json()["data"]["report"]["id"]
 
     # User 2 list is empty and direct ID access returns 404 (no IDOR existence leak).
-    assert client.get("/api/v1/reports", headers={"Authorization": f"Bearer {tok2}"}).json()["data"]["items"] == []
-    assert client.get(f"/api/v1/reports/{report_id}", headers={"Authorization": f"Bearer {tok2}"}).status_code == 404
+    assert (
+        client.get(
+            "/api/v1/reports", headers={"Authorization": f"Bearer {tok2}"}
+        ).json()["data"]["items"]
+        == []
+    )
+    assert (
+        client.get(
+            f"/api/v1/reports/{report_id}", headers={"Authorization": f"Bearer {tok2}"}
+        ).status_code
+        == 404
+    )
     assert (
         client.patch(
             f"/api/v1/reports/{report_id}/exclude",
@@ -182,7 +204,12 @@ def test_report_ownership_isolation_exclude_and_delete(tmp_path: Path) -> None:
         ).status_code
         == 404
     )
-    assert client.delete(f"/api/v1/reports/{report_id}", headers={"Authorization": f"Bearer {tok2}"}).status_code == 404
+    assert (
+        client.delete(
+            f"/api/v1/reports/{report_id}", headers={"Authorization": f"Bearer {tok2}"}
+        ).status_code
+        == 404
+    )
 
     # User 1 can exclude and delete.
     ex = client.patch(
@@ -199,6 +226,8 @@ def test_report_ownership_isolation_exclude_and_delete(tmp_path: Path) -> None:
     )
     assert dl.status_code == 200
     assert (
-        client.get(f"/api/v1/reports/{report_id}", headers={"Authorization": f"Bearer {tok1}"}).status_code
+        client.get(
+            f"/api/v1/reports/{report_id}", headers={"Authorization": f"Bearer {tok1}"}
+        ).status_code
         == 404
     )

@@ -36,9 +36,7 @@ DATE_TOKEN_PATTERN = (
     r"|\d{1,2}\s+[A-Za-z]+\s+\d{4})"
 )
 
-AMBIGUOUS_NUMERIC_PATTERN = re.compile(
-    r"^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$"
-)
+AMBIGUOUS_NUMERIC_PATTERN = re.compile(r"^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$")
 
 DAY_FIRST_FORMATS = ("%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y")
 MONTH_FIRST_FORMATS = ("%m/%d/%Y", "%m-%d-%Y", "%m.%d.%Y")
@@ -99,7 +97,9 @@ def find_lab_name(page_texts: list[str]) -> str | None:
     """Return the first header line on page 1 containing a lab-related keyword."""
     if not page_texts:
         return None
-    non_empty_lines = [line.strip() for line in page_texts[0].splitlines() if line.strip()]
+    non_empty_lines = [
+        line.strip() for line in page_texts[0].splitlines() if line.strip()
+    ]
     keyword_pattern = re.compile(
         r"\b(?:" + "|".join(LAB_NAME_KEYWORDS) + r")\b",
         flags=re.IGNORECASE,

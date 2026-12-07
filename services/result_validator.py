@@ -11,9 +11,9 @@ from services.result_schemas import (
     REASON_UNIT_NOT_RECOGNIZED,
     REASON_UNMAPPED_TEST_NAME,
     REASON_UNPARSEABLE_RANGE,
-    ParseStatus,
     ParsedRange,
     ParsedResult,
+    ParseStatus,
     RangeType,
     RawResultCandidate,
     ResultStatus,
@@ -92,9 +92,7 @@ def _scale_optional(number: float | None, unit_match: UnitMatch | None) -> float
     return round(number * unit_match.factor, 10)
 
 
-def _compute_status(
-    value: float | None, parsed_range: ParsedRange
-) -> ResultStatus:
+def _compute_status(value: float | None, parsed_range: ParsedRange) -> ResultStatus:
     """Classify printed value against printed range when both are usable."""
     if value is not None and parsed_range.range_type in USABLE_RANGE_TYPES:
         return classify_value(value, parsed_range)
@@ -140,8 +138,14 @@ def build_parsed_result(
     ref_high_canonical = _scale_optional(parsed_range.high, unit_match)
     status = _compute_status(value_result.number, parsed_range)
     reasons = _collect_reasons(
-        candidate, value_result, matches, matched_entry,
-        unit_match, value_canonical, parsed_range, status,
+        candidate,
+        value_result,
+        matches,
+        matched_entry,
+        unit_match,
+        value_canonical,
+        parsed_range,
+        status,
     )
 
     return ParsedResult(

@@ -96,7 +96,14 @@ def test_critical_flag_is_detected() -> None:
         ("RBC", "4.8", "million/cumm", "4.5 - 5.9", 4.8, ParseStatus.VERIFIED),
         ("WBC", "7.5", "10^3/uL", "4.0 - 11.0", 7.5, ParseStatus.VERIFIED),
         ("WBC", "7500", "10^3/uL", "4.0 - 11.0", 7500.0, ParseStatus.NEEDS_REVIEW),
-        ("Hemoglobin", "14.2", "unknown_u", "13.0 - 17.0", None, ParseStatus.NEEDS_REVIEW),
+        (
+            "Hemoglobin",
+            "14.2",
+            "unknown_u",
+            "13.0 - 17.0",
+            None,
+            ParseStatus.NEEDS_REVIEW,
+        ),
     ],
 )
 def test_canonical_unit_scaling_and_plausibility(

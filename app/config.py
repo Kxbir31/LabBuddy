@@ -28,7 +28,9 @@ class AppSettings(BaseSettings):
     auth_rate_limit_max_attempts: int = 15
     auth_rate_limit_window_seconds: int = 60
     secret_key: str = Field(default_factory=lambda: secrets.token_urlsafe(32))
-    cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:8000", "http://127.0.0.1:8000"])
+    cors_origins: list[str] = Field(
+        default_factory=lambda: ["http://localhost:8000", "http://127.0.0.1:8000"]
+    )
 
 
 @lru_cache(maxsize=1)

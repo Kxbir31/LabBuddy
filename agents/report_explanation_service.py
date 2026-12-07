@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from agents.explanation_context import build_explanation_context
 from agents.explanation_pipeline import (
     ExplanationPipelineResult,
+    GenerationSource,
     run_explanation_pipeline,
 )
 from agents.explanation_schemas import (
@@ -19,6 +20,7 @@ from agents.explanation_schemas import (
     ReportExplanationResponse,
 )
 from agents.explanation_service import compute_test_context_fingerprint
+from agents.medical_knowledge import get_medical_knowledge, missing_knowledge_notice
 from config.settings import Settings, get_settings
 from database.models import (
     ReportExplanationCreate,
@@ -44,6 +46,10 @@ class ExcludedReportError(ValueError):
     """Raised when explanation generation is requested for an excluded report."""
 
 
+class StructuredReportValidationError(ValueError):
+    """Raised when a structured ReportExplanationResponse contradicts verified facts."""
+
+
 class PersistedReportExplanationOutcome(BaseModel):
     """Result of generating, validating, and persisting a report-level explanation."""
 
@@ -61,7 +67,11 @@ def _resolve_report_label(
         raise ReportNotFoundError(f"Report #{report_id} not found.")
     all_reports = repository.list_reports(user_id)
     label = next(
-        (f"Lab Report {idx}" for idx, r in enumerate(all_reports, start=1) if r.id == report_id),
+        (
+            f"Lab Report {idx}"
+            for idx, r in enumerate(all_reports, start=1)
+            if r.id == report_id
+        ),
         f"Lab Report #{report_id}",
     )
     return report, label
@@ -171,30 +181,107 @@ def _build_structured_report_response(
     pipeline_result: ExplanationPipelineResult,
 ) -> ReportExplanationResponse:
     narratives = {f.test_id: f.narrative for f in pipeline_result.response.findings}
-    highs = [f for f in context.current_findings if f.result_status == ResultStatus.HIGH]
+    highs = [
+        f for f in context.current_findings if f.result_status == ResultStatus.HIGH
+    ]
     lows = [f for f in context.current_findings if f.result_status == ResultStatus.LOW]
-    normals = [f for f in context.current_findings if f.result_status == ResultStatus.NORMAL]
+    normals = [
+        f for f in context.current_findings if f.result_status == ResultStatus.NORMAL
+    ]
     others = [
         f
         for f in context.current_findings
-        if f.result_status not in {ResultStatus.HIGH, ResultStatus.LOW, ResultStatus.NORMAL}
+        if f.result_status
+        not in {ResultStatus.HIGH, ResultStatus.LOW, ResultStatus.NORMAL}
     ]
 
-    abnormal_findings = [
-        AbnormalFindingExplanation(
-            test_id=f.test_id,
-            test_name=f.test_name,
-            measured_value=f.measured_value,
-            unit=f.unit,
-            reference_range=f.reference_range or "Not provided",
-            observed_status=f.result_status,
-            explanation=narratives.get(
-                f.test_id,
-                f"{f.test_name} was {f.measured_value} {f.unit} ({f.result_status.value}).",
-            ),
+    is_fallback = pipeline_result.source == GenerationSource.DETERMINISTIC_FALLBACK
+    abnormal_findings: list[AbnormalFindingExplanation] = []
+    missing_knowledge_notes: list[str] = []
+    related_notes: list[str] = []
+    normal_names = {f.test_name for f in normals}
+
+    for f in highs + lows:
+        base_narrative = narratives.get(
+            f.test_id,
+            f"{f.test_name} was {f.measured_value} {f.unit} ({f.result_status.value}).",
         )
-        for f in highs + lows
-    ]
+        kb = get_medical_knowledge(f.test_id)
+        if kb is None:
+            missing_knowledge_notes.append(missing_knowledge_notice(f.test_name))
+            what_it_measures = (
+                f"{f.test_name} is a laboratory measurement reported in {f.unit}."
+            )
+            what_result_means = (
+                f"Your measured value of {f.measured_value} {f.unit} is "
+                f"{f.result_status.value} relative to the printed reference range "
+                f"({f.reference_range or 'Not provided'})."
+            )
+            possible_indications: list[str] = []
+            precautions = [
+                "Do not start or stop prescribed medications or supplements without medical advice.",
+                "Bring this report and any prior laboratory reports to your appointment.",
+            ]
+            when_to_seek_care = (
+                "Detailed AI interpretation could not be generated; please review this verified result with a qualified clinician."
+                if is_fallback
+                else "Schedule a routine or prompt medical consultation to interpret this result alongside your symptoms and medical history."
+            )
+            questions = [
+                f"What are the possible reasons for this {f.result_status.value} {f.test_name} result?",
+                "Should this test be repeated or compared with previous reports?",
+            ]
+        else:
+            what_it_measures = f"{kb.what_it_measures} {kb.physiological_role}"
+            meaning_detail = (
+                kb.high_meaning
+                if f.result_status == ResultStatus.HIGH
+                else kb.low_meaning
+            )
+            what_result_means = (
+                f"Your measured value of {f.measured_value} {f.unit} is "
+                f"{'above' if f.result_status == ResultStatus.HIGH else 'below'} "
+                f"the printed reference range ({f.reference_range or 'Not provided'}). "
+                f"{meaning_detail}"
+            )
+            possible_indications = list(
+                kb.common_high_explanations
+                if f.result_status == ResultStatus.HIGH
+                else kb.common_low_explanations
+            )
+            precautions = [
+                kb.precautionary_guidance,
+                "Bring this report and any prior laboratory reports to your appointment.",
+            ]
+            when_to_seek_care = kb.when_to_seek_care
+            questions = list(kb.doctor_questions)
+            present_normal_related = [
+                name for name in kb.related_tests if name in normal_names
+            ]
+            if present_normal_related:
+                related_notes.append(
+                    f"Related tests in this report ({', '.join(present_normal_related)}) "
+                    f"were within their printed reference ranges, which clinicians consider alongside {f.test_name}."
+                )
+
+        abnormal_findings.append(
+            AbnormalFindingExplanation(
+                test_id=f.test_id,
+                test_name=f.test_name,
+                measured_value=f.measured_value,
+                unit=f.unit,
+                reference_range=f.reference_range or "Not provided",
+                observed_status=f.result_status,
+                report_date=context.report_date,
+                explanation=base_narrative,
+                what_it_measures=what_it_measures,
+                what_result_means=what_result_means,
+                possible_indications=possible_indications,
+                precautions_before_doctor=precautions,
+                when_to_seek_care=when_to_seek_care,
+                questions_for_doctor=questions,
+            )
+        )
 
     normal_summary = (
         f"{len(normals)} measurement(s) were within their printed reference ranges: "
@@ -237,10 +324,33 @@ def _build_structured_report_response(
         if not f.reference_range:
             missing_info.append(f"{f.test_name}: reference range not provided.")
         if f.result_status == ResultStatus.UNKNOWN:
-            missing_info.append(f"{f.test_name}: status is UNKNOWN and not assumed normal.")
+            missing_info.append(
+                f"{f.test_name}: status is UNKNOWN and not assumed normal."
+            )
 
     active_val = pipeline_result.retry_validation or pipeline_result.initial_validation
-    warning_msgs = [issue.message for issue in (active_val.issues if active_val else [])]
+    warning_msgs = [
+        issue.message for issue in (active_val.issues if active_val else [])
+    ]
+
+    patient_limitations: list[str] = list(missing_info) + missing_knowledge_notes
+    if is_fallback:
+        patient_limitations.append(
+            "Automated AI narrative validation fell back to deterministic mode; showing verified laboratory facts and curated educational reference information only."
+        )
+    if not historical_comparisons:
+        patient_limitations.append(
+            "No prior reports are available for longitudinal comparison."
+        )
+
+    discussion_points = (
+        [
+            f"Discuss {ab.test_name} ({ab.measured_value} {ab.unit}, {ab.observed_status.value}) and whether repeat testing is needed."
+            for ab in abnormal_findings
+        ]
+        if abnormal_findings
+        else ["Review overall report findings with your clinician during routine follow-up."]
+    )
 
     return ReportExplanationResponse(
         overall_summary=(
@@ -256,10 +366,25 @@ def _build_structured_report_response(
             "Findings reflect verified laboratory measurements only. "
             "No causal or diagnostic relationships are inferred beyond the supplied data."
         ),
+        related_findings_note=(
+            " ".join(related_notes)
+            if related_notes
+            else (
+                "Multiple abnormal findings do not by themselves establish a shared cause or diagnosis."
+                if len(abnormal_findings) > 1
+                else ""
+            )
+        ),
         missing_information=missing_info,
+        doctor_discussion_points=discussion_points,
+        patient_limitations=patient_limitations,
         conclusion=(
-            f"Report analysis completed using {pipeline_result.source.value}. "
-            "Please review abnormal or changing results with a qualified clinician."
+            "Detailed AI interpretation could not be generated; showing verified laboratory facts only."
+            if is_fallback
+            else (
+                f"Report analysis completed using {pipeline_result.source.value}. "
+                "Please review abnormal or changing results with a qualified clinician."
+            )
         ),
         warnings=warning_msgs,
         disclaimer=REPORT_MEDICAL_DISCLAIMER,
@@ -287,10 +412,41 @@ def format_report_summary_text(
                 f"- {ab.test_name}: {ab.measured_value} {ab.unit} "
                 f"(Reference: {ab.reference_range}) — {ab.observed_status.value}. {ab.explanation}"
             )
+            if ab.what_it_measures:
+                lines.append(f"  What it measures: {ab.what_it_measures}")
+            if ab.what_result_means:
+                lines.append(f"  What this result means: {ab.what_result_means}")
+            if ab.possible_indications:
+                lines.append(
+                    "  Common general explanations: "
+                    + "; ".join(ab.possible_indications)
+                )
+            if ab.precautions_before_doctor:
+                lines.append(
+                    "  Before seeing your doctor: "
+                    + " ".join(ab.precautions_before_doctor)
+                )
+            if ab.when_to_seek_care:
+                lines.append(f"  When to seek care: {ab.when_to_seek_care}")
+            if ab.questions_for_doctor:
+                lines.append(
+                    "  Questions for your doctor: "
+                    + " | ".join(ab.questions_for_doctor)
+                )
 
-    lines.extend(["", "C. Normal Findings", structured.normal_findings_summary, "", "D. Historical Comparison"])
+    lines.extend(
+        [
+            "",
+            "C. Normal Findings",
+            structured.normal_findings_summary,
+            "",
+            "D. Historical Comparison",
+        ]
+    )
     if not structured.historical_comparisons:
-        lines.append("No prior comparable historical measurements were available for tests in this report.")
+        lines.append(
+            "No prior comparable historical measurements were available for tests in this report."
+        )
     else:
         for hc in structured.historical_comparisons:
             lines.append(
@@ -299,12 +455,95 @@ def format_report_summary_text(
                 f"direction={hc.direction_of_change}, comparable={hc.comparable}."
             )
 
-    lines.extend(["", "E. Important Observations & Missing/Uncertain Data", structured.important_observations])
-    for item in structured.missing_information:
+    lines.extend(
+        [
+            "",
+            "E. Important Observations & Missing/Uncertain Data",
+            structured.important_observations,
+        ]
+    )
+    if structured.related_findings_note:
+        lines.append(structured.related_findings_note)
+    for item in structured.patient_limitations:
         lines.append(f"- {item}")
 
-    lines.extend(["", "F. Conclusion", structured.conclusion, "", "G. Medical Disclaimer", structured.disclaimer])
+    if structured.doctor_discussion_points:
+        lines.extend(["", "F. Suggested Doctor-Discussion Points"])
+        for pt in structured.doctor_discussion_points:
+            lines.append(f"- {pt}")
+
+    lines.extend(
+        [
+            "",
+            "G. Conclusion",
+            structured.conclusion,
+            "",
+            "H. Medical Disclaimer",
+            structured.disclaimer,
+        ]
+    )
     return "\n".join(lines)
+
+
+def validate_structured_report_response(
+    response: ReportExplanationResponse,
+    context: ReportAnalysisContext,
+) -> None:
+    """Independently verify every structured abnormal finding and historical comparison."""
+    findings_by_id = {f.test_id: f for f in context.current_findings}
+    contexts_by_id = {tc.test_id: tc for tc in context.test_contexts}
+
+    for ab in response.abnormal_findings:
+        expected = findings_by_id.get(ab.test_id)
+        if expected is None:
+            raise StructuredReportValidationError(
+                f"Unknown test_id in abnormal_findings: {ab.test_id}"
+            )
+        if expected.result_status not in {ResultStatus.HIGH, ResultStatus.LOW}:
+            raise StructuredReportValidationError(
+                f"Test {ab.test_id} is {expected.result_status.value}, not abnormal."
+            )
+        if ab.measured_value != expected.measured_value:
+            raise StructuredReportValidationError(
+                f"Measured value mismatch for {ab.test_id}: {ab.measured_value} != {expected.measured_value}"
+            )
+        if ab.unit != expected.unit:
+            raise StructuredReportValidationError(
+                f"Unit mismatch for {ab.test_id}: {ab.unit!r} != {expected.unit!r}"
+            )
+        expected_range = expected.reference_range or "Not provided"
+        if ab.reference_range != expected_range:
+            raise StructuredReportValidationError(
+                f"Reference range mismatch for {ab.test_id}: {ab.reference_range!r} != {expected_range!r}"
+            )
+        if ab.observed_status != expected.result_status:
+            raise StructuredReportValidationError(
+                f"Status mismatch for {ab.test_id}: {ab.observed_status.value} != {expected.result_status.value}"
+            )
+
+    for hc in response.historical_comparisons:
+        tc = contexts_by_id.get(hc.test_id)
+        if tc is None or not tc.transitions:
+            raise StructuredReportValidationError(
+                f"Historical comparison for {hc.test_id} has no verified transitions."
+            )
+        tr = tc.transitions[-1]
+        obs_by_rep = {o.report_id: o for o in tc.observations}
+        prev_obs = obs_by_rep.get(tr.previous_report_id)
+        curr_obs = obs_by_rep.get(tr.report_id)
+        if prev_obs is None or curr_obs is None:
+            raise StructuredReportValidationError(
+                f"Historical comparison for {hc.test_id} lacks matching observations."
+            )
+        if (
+            hc.previous_value != tr.previous_value_canonical
+            or hc.current_value != tr.current_value_canonical
+            or hc.previous_date != prev_obs.report_date
+            or hc.current_date != curr_obs.report_date
+        ):
+            raise StructuredReportValidationError(
+                f"Historical comparison values/dates mismatch for {hc.test_id}."
+            )
 
 
 def generate_report_explanation(
@@ -325,6 +564,7 @@ def generate_report_explanation(
     )
     pipeline_result = run_explanation_pipeline(pipeline_input, settings=active_settings)
     structured = _build_structured_report_response(context, pipeline_result)
+    validate_structured_report_response(structured, context)
     summary_text = format_report_summary_text(context, structured)
 
     active_val = pipeline_result.retry_validation or pipeline_result.initial_validation

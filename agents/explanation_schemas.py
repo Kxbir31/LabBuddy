@@ -148,7 +148,14 @@ class AbnormalFindingExplanation(BaseModel):
     unit: str
     reference_range: str
     observed_status: ResultStatus
+    report_date: datetime.date | None = None
     explanation: str
+    what_it_measures: str = ""
+    what_result_means: str = ""
+    possible_indications: list[str] = Field(default_factory=list)
+    precautions_before_doctor: list[str] = Field(default_factory=list)
+    when_to_seek_care: str = ""
+    questions_for_doctor: list[str] = Field(default_factory=list)
 
     @field_validator("explanation")
     @classmethod
@@ -183,9 +190,14 @@ class ReportExplanationResponse(BaseModel):
     overall_summary: str
     abnormal_findings: list[AbnormalFindingExplanation] = Field(default_factory=list)
     normal_findings_summary: str
-    historical_comparisons: list[HistoricalComparisonSummary] = Field(default_factory=list)
+    historical_comparisons: list[HistoricalComparisonSummary] = Field(
+        default_factory=list
+    )
     important_observations: str
+    related_findings_note: str = ""
     missing_information: list[str] = Field(default_factory=list)
+    doctor_discussion_points: list[str] = Field(default_factory=list)
+    patient_limitations: list[str] = Field(default_factory=list)
     conclusion: str
     warnings: list[str] = Field(default_factory=list)
     disclaimer: str

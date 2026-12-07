@@ -28,9 +28,9 @@ from database.schema import initialize_schema
 from services.errors import DuplicateReportError, ReportNotFoundError
 from services.result_schemas import (
     ExtractionMethod,
+    ParsedResult,
     ParseOutcome,
     ParseStatus,
-    ParsedResult,
     RangeType,
     ResultStatus,
 )
@@ -97,11 +97,15 @@ logger = logging.getLogger(__name__)
 def _row_to_report(row: sqlite3.Row) -> StoredReport:
     """Map a SQLite row from reports to StoredReport."""
     return StoredReport(
-        id=row["id"], user_id=row["user_id"], file_hash=row["file_hash"],
+        id=row["id"],
+        user_id=row["user_id"],
+        file_hash=row["file_hash"],
         file_name=row["file_name"],
         report_date=datetime.date.fromisoformat(row["report_date"]),
-        date_source=DateSource(row["date_source"]), date_label=row["date_label"],
-        lab_name=row["lab_name"], page_count=row["page_count"],
+        date_source=DateSource(row["date_source"]),
+        date_label=row["date_label"],
+        lab_name=row["lab_name"],
+        page_count=row["page_count"],
         uploaded_at=datetime.datetime.fromisoformat(row["uploaded_at"]),
         is_excluded=bool(row["is_excluded"]),
     )
@@ -110,21 +114,31 @@ def _row_to_report(row: sqlite3.Row) -> StoredReport:
 def _row_to_result(row: sqlite3.Row) -> StoredResult:
     """Map a SQLite row from results to StoredResult."""
     return StoredResult(
-        id=row["id"], report_id=row["report_id"], original_name=row["original_name"],
-        test_id=row["test_id"], canonical_name=row["canonical_name"],
-        value=row["value"], value_text=row["value_text"], unit=row["unit"],
-        unit_normalized=row["unit_normalized"], value_canonical=row["value_canonical"],
-        ref_original_text=row["ref_original_text"], ref_type=RangeType(row["ref_type"]),
-        ref_low=row["ref_low"], ref_high=row["ref_high"],
+        id=row["id"],
+        report_id=row["report_id"],
+        original_name=row["original_name"],
+        test_id=row["test_id"],
+        canonical_name=row["canonical_name"],
+        value=row["value"],
+        value_text=row["value_text"],
+        unit=row["unit"],
+        unit_normalized=row["unit_normalized"],
+        value_canonical=row["value_canonical"],
+        ref_original_text=row["ref_original_text"],
+        ref_type=RangeType(row["ref_type"]),
+        ref_low=row["ref_low"],
+        ref_high=row["ref_high"],
         ref_low_inclusive=bool(row["ref_low_inclusive"]),
         ref_high_inclusive=bool(row["ref_high_inclusive"]),
         ref_low_canonical=row["ref_low_canonical"],
         ref_high_canonical=row["ref_high_canonical"],
-        status=ResultStatus(row["status"]), lab_flag=row["lab_flag"],
+        status=ResultStatus(row["status"]),
+        lab_flag=row["lab_flag"],
         is_lab_critical=bool(row["is_lab_critical"]),
         parse_status=ParseStatus(row["parse_status"]),
         review_reasons=json.loads(row["review_reasons"]),
-        source_page=row["source_page"], source_position=row["source_position"],
+        source_page=row["source_page"],
+        source_position=row["source_position"],
         source_method=ExtractionMethod(row["source_method"]),
         source_raw_text=row["source_raw_text"],
     )
@@ -135,17 +149,24 @@ def _row_to_history_point(row: sqlite3.Row) -> HistoryPoint:
     return HistoryPoint(
         report_id=row["report_id"],
         report_date=datetime.date.fromisoformat(row["report_date"]),
-        lab_name=row["lab_name"], result_id=row["result_id"],
-        test_id=row["test_id"], original_name=row["original_name"],
-        value=row["value"], value_canonical=row["value_canonical"],
-        unit=row["unit"], unit_normalized=row["unit_normalized"],
-        ref_original_text=row["ref_original_text"], ref_type=RangeType(row["ref_type"]),
+        lab_name=row["lab_name"],
+        result_id=row["result_id"],
+        test_id=row["test_id"],
+        original_name=row["original_name"],
+        value=row["value"],
+        value_canonical=row["value_canonical"],
+        unit=row["unit"],
+        unit_normalized=row["unit_normalized"],
+        ref_original_text=row["ref_original_text"],
+        ref_type=RangeType(row["ref_type"]),
         ref_low_canonical=row["ref_low_canonical"],
         ref_high_canonical=row["ref_high_canonical"],
         ref_low_inclusive=bool(row["ref_low_inclusive"]),
         ref_high_inclusive=bool(row["ref_high_inclusive"]),
-        status=ResultStatus(row["status"]), parse_status=ParseStatus(row["parse_status"]),
-        lab_flag=row["lab_flag"], is_lab_critical=bool(row["is_lab_critical"]),
+        status=ResultStatus(row["status"]),
+        parse_status=ParseStatus(row["parse_status"]),
+        lab_flag=row["lab_flag"],
+        is_lab_critical=bool(row["is_lab_critical"]),
         is_excluded=bool(row["is_excluded"]),
     )
 
@@ -155,12 +176,16 @@ def _row_to_profile(row: sqlite3.Row) -> TestProfile:
     first_abn = row["first_abnormal_date"]
     last_abn = row["last_abnormal_date"]
     return TestProfile(
-        user_id=row["user_id"], test_id=row["test_id"],
-        times_seen=row["times_seen"], times_abnormal=row["times_abnormal"],
+        user_id=row["user_id"],
+        test_id=row["test_id"],
+        times_seen=row["times_seen"],
+        times_abnormal=row["times_abnormal"],
         baseline_value_canonical=row["baseline_value_canonical"],
         current_status=ResultStatus(row["current_status"]),
         streak_length=row["streak_length"],
-        first_abnormal_date=datetime.date.fromisoformat(first_abn) if first_abn else None,
+        first_abnormal_date=datetime.date.fromisoformat(first_abn)
+        if first_abn
+        else None,
         last_abnormal_date=datetime.date.fromisoformat(last_abn) if last_abn else None,
         last_report_id=row["last_report_id"],
         watch_state=row["watch_state"],
@@ -173,7 +198,8 @@ def _row_to_transition(row: sqlite3.Row) -> TransitionRecord:
     return TransitionRecord(
         report_id=row["report_id"],
         previous_report_id=row["previous_report_id"],
-        test_id=row["test_id"], label=row["label"],
+        test_id=row["test_id"],
+        label=row["label"],
         previous_status=ResultStatus(row["previous_status"]),
         current_status=ResultStatus(row["current_status"]),
         previous_value_canonical=row["previous_value_canonical"],
@@ -188,19 +214,38 @@ def _row_to_transition(row: sqlite3.Row) -> TransitionRecord:
 def _result_to_row(report_id: int, result: ParsedResult) -> tuple[Any, ...]:
     """Convert a ParsedResult into a parameter tuple for INSERT_RESULT_SQL."""
     return (
-        report_id, result.original_name, result.test_id, result.canonical_name,
-        result.value, result.value_text, result.unit, result.unit_normalized,
-        result.value_canonical, result.reference.original_text,
-        result.reference.range_type.value, result.reference.low, result.reference.high,
-        int(result.reference.low_inclusive), int(result.reference.high_inclusive),
-        result.ref_low_canonical, result.ref_high_canonical, result.status.value,
-        result.lab_flag, int(result.is_lab_critical), result.parse_status.value,
-        json.dumps(result.review_reasons), result.source.page_number,
-        result.source.position, result.source.method.value, result.source.raw_text,
+        report_id,
+        result.original_name,
+        result.test_id,
+        result.canonical_name,
+        result.value,
+        result.value_text,
+        result.unit,
+        result.unit_normalized,
+        result.value_canonical,
+        result.reference.original_text,
+        result.reference.range_type.value,
+        result.reference.low,
+        result.reference.high,
+        int(result.reference.low_inclusive),
+        int(result.reference.high_inclusive),
+        result.ref_low_canonical,
+        result.ref_high_canonical,
+        result.status.value,
+        result.lab_flag,
+        int(result.is_lab_critical),
+        result.parse_status.value,
+        json.dumps(result.review_reasons),
+        result.source.page_number,
+        result.source.position,
+        result.source.method.value,
+        result.source.raw_text,
     )
 
 
-def _insert_result_row(connection: sqlite3.Connection, row_params: tuple[Any, ...]) -> None:
+def _insert_result_row(
+    connection: sqlite3.Connection, row_params: tuple[Any, ...]
+) -> None:
     """Execute INSERT_RESULT_SQL for a single result row."""
     connection.execute(INSERT_RESULT_SQL, row_params)
 
@@ -210,12 +255,21 @@ def _insert_profile_row(connection: sqlite3.Connection, profile: TestProfile) ->
     connection.execute(
         INSERT_PROFILE_SQL,
         (
-            profile.user_id, profile.test_id, profile.times_seen,
-            profile.times_abnormal, profile.baseline_value_canonical,
-            profile.current_status.value, profile.streak_length,
-            profile.first_abnormal_date.isoformat() if profile.first_abnormal_date else None,
-            profile.last_abnormal_date.isoformat() if profile.last_abnormal_date else None,
-            profile.last_report_id, profile.watch_state,
+            profile.user_id,
+            profile.test_id,
+            profile.times_seen,
+            profile.times_abnormal,
+            profile.baseline_value_canonical,
+            profile.current_status.value,
+            profile.streak_length,
+            profile.first_abnormal_date.isoformat()
+            if profile.first_abnormal_date
+            else None,
+            profile.last_abnormal_date.isoformat()
+            if profile.last_abnormal_date
+            else None,
+            profile.last_report_id,
+            profile.watch_state,
             profile.updated_at.isoformat(),
         ),
     )
@@ -228,12 +282,18 @@ def _insert_transition_row(
     connection.execute(
         INSERT_TRANSITION_SQL,
         (
-            transition.report_id, transition.previous_report_id,
-            transition.test_id, transition.label,
-            transition.previous_status.value, transition.current_status.value,
-            transition.previous_value_canonical, transition.current_value_canonical,
-            transition.absolute_change, transition.percent_change,
-            int(transition.range_differs), transition.created_at.isoformat(),
+            transition.report_id,
+            transition.previous_report_id,
+            transition.test_id,
+            transition.label,
+            transition.previous_status.value,
+            transition.current_status.value,
+            transition.previous_value_canonical,
+            transition.current_value_canonical,
+            transition.absolute_change,
+            transition.percent_change,
+            int(transition.range_differs),
+            transition.created_at.isoformat(),
         ),
     )
 
@@ -244,7 +304,13 @@ def _try_row_to_explanation_note(row: sqlite3.Row) -> StoredExplanationNote | No
         payload = json.loads(row["summary_text"])
         if not isinstance(payload, dict):
             raise ValueError("summary_text JSON must be an object.")
-        for required_key in ("user_id", "test_id", "narrative", "source", "context_fingerprint"):
+        for required_key in (
+            "user_id",
+            "test_id",
+            "narrative",
+            "source",
+            "context_fingerprint",
+        ):
             val = payload.get(required_key)
             if not isinstance(val, str) or not val.strip():
                 raise ValueError(f"Missing or invalid required key '{required_key}'.")
@@ -265,7 +331,13 @@ def _try_row_to_explanation_note(row: sqlite3.Row) -> StoredExplanationNote | No
             schema_version=str(payload.get("schema_version", "1.0")),
             created_at=datetime.datetime.fromisoformat(row["created_at"]),
         )
-    except (json.JSONDecodeError, KeyError, TypeError, ValueError, ValidationError) as exc:
+    except (
+        json.JSONDecodeError,
+        KeyError,
+        TypeError,
+        ValueError,
+        ValidationError,
+    ) as exc:
         logger.warning(
             "Skipping corrupted analysis_notes row id=%s: %s",
             row["id"],
@@ -339,9 +411,14 @@ class ReportRepository:
                 cursor = connection.execute(
                     INSERT_REPORT_SQL,
                     (
-                        user_id, ingested.file_hash, ingested.file_name,
-                        report_date.isoformat(), date_source.value, date_label,
-                        ingested.metadata.lab_name, ingested.metadata.page_count,
+                        user_id,
+                        ingested.file_hash,
+                        ingested.file_name,
+                        report_date.isoformat(),
+                        date_source.value,
+                        date_label,
+                        ingested.metadata.lab_name,
+                        ingested.metadata.page_count,
                         uploaded_at,
                     ),
                 )
@@ -480,7 +557,9 @@ class ReportRepository:
                     "DELETE FROM test_profiles WHERE user_id = ?;", (user_id,)
                 )
                 if keep_token_hash is not None:
-                    revoked_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                    revoked_at = datetime.datetime.now(
+                        datetime.timezone.utc
+                    ).isoformat()
                     connection.execute(
                         "UPDATE user_sessions SET revoked_at = ? "
                         "WHERE user_id = ? AND token_hash != ? AND revoked_at IS NULL;",
@@ -566,7 +645,8 @@ class ReportRepository:
             )
             if test_id is not None:
                 rows = connection.execute(
-                    base_sql + "AND cl.test_id = ? ORDER BY rp.report_date ASC, rp.id ASC, cl.id ASC;",
+                    base_sql
+                    + "AND cl.test_id = ? ORDER BY rp.report_date ASC, rp.id ASC, cl.id ASC;",
                     (user_id, test_id),
                 ).fetchall()
             else:
@@ -592,7 +672,9 @@ class ReportRepository:
             try:
                 for note in notes:
                     if note.user_id != user_id:
-                        raise ReportNotFoundError("User ID mismatch for explanation note.")
+                        raise ReportNotFoundError(
+                            "User ID mismatch for explanation note."
+                        )
                     required_ids = list({note.report_id, *note.report_ids})
                     placeholders = ", ".join("?" for _ in required_ids)
                     owned_rows = connection.execute(
@@ -641,7 +723,11 @@ class ReportRepository:
                     )
                     note_ids.append(
                         _insert_analysis_note_row(
-                            connection, note.report_id, summary_json, note.model_name, now_iso
+                            connection,
+                            note.report_id,
+                            summary_json,
+                            note.model_name,
+                            now_iso,
                         )
                     )
                 connection.commit()
@@ -666,7 +752,11 @@ class ReportRepository:
             ).fetchall()
             for row in rows:
                 note = _try_row_to_explanation_note(row)
-                if note is not None and note.user_id == user_id and note.test_id == test_id:
+                if (
+                    note is not None
+                    and note.user_id == user_id
+                    and note.test_id == test_id
+                ):
                     return note
             return None
         finally:
@@ -837,7 +927,12 @@ class ReportRepository:
                 connection.execute(
                     "INSERT INTO user_sessions (token_hash, user_id, expires_at, created_at, revoked_at) "
                     "VALUES (?, ?, ?, ?, NULL);",
-                    (token_hash, user_id, expires_at.isoformat(), created_at.isoformat()),
+                    (
+                        token_hash,
+                        user_id,
+                        expires_at.isoformat(),
+                        created_at.isoformat(),
+                    ),
                 )
             return StoredSession(
                 token_hash=token_hash,
@@ -917,7 +1012,8 @@ class ReportRepository:
                 ).fetchone()
                 if (
                     existing_latest is not None
-                    and existing_latest["context_fingerprint"] == note.context_fingerprint
+                    and existing_latest["context_fingerprint"]
+                    == note.context_fingerprint
                     and existing_latest["source"] == note.source
                 ):
                     connection.commit()

@@ -3,9 +3,9 @@
 from services.coverage_check import find_possibly_missed_tests
 from services.result_schemas import (
     ExtractionMethod,
-    ParseStatus,
     ParsedRange,
     ParsedResult,
+    ParseStatus,
     RangeType,
     ResultStatus,
     SourceInfo,
@@ -52,7 +52,5 @@ def test_find_possibly_missed_tests_shared_differential_alias_no_hint() -> None:
     """When Neutrophils % is parsed, shared alias 'neutrophils' emits no hint."""
     catalog = load_catalog()
     pages = ["Neutrophils 55 %"]
-    hints = find_possibly_missed_tests(
-        pages, [_parsed("CBC_NEUTROPHILS_PCT")], catalog
-    )
+    hints = find_possibly_missed_tests(pages, [_parsed("CBC_NEUTROPHILS_PCT")], catalog)
     assert hints == []

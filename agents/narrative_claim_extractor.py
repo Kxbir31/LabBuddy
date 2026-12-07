@@ -25,8 +25,16 @@ from services.test_catalog import normalize_unit_key
 
 SNIPPET_RADIUS = 35
 WORD_NUMBERS = {
-    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
-    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
 }
 
 DATE_PATTERN = re.compile(
@@ -48,8 +56,7 @@ DATE_PATTERN = re.compile(
 UNIT_PATTERN = re.compile(
     r"""
     (?:
-        10[\^*⁰¹²³⁴⁵⁶⁷⁸⁹]+\s*/\s*(?:uL|µL|μL|mm3|cumm|L)     # scaled count units
-        |x10[\^*⁰¹²³⁴⁵⁶⁷⁸⁹]+\s*/\s*(?:uL|µL|μL|mm3|cumm|L)  # x10^N units
+        (?:x\s*)?10(?:\s*[\^*]\s*[0-9]+|[⁰¹²³⁴⁵⁶⁷⁸⁹]+)\s*/\s*(?:uL|µL|μL|mm3|cumm|L)     # scaled count units
         |(?:cells|thou|lakhs?|million|mill)\s*/\s*(?:uL|µL|μL|mm3|cumm)
         |/cumm\b|/mm3\b|/uL\b
         |\b(?:gm?/dL|mg/dL|mmol/L|mEq/L|mIU/L|uIU/mL|µIU/mL|μIU/mL
@@ -68,7 +75,10 @@ RANGE_UNIT_GROUP = (
 
 TWO_SIDED_RANGE_PATTERN = re.compile(
     rf"""
-    (?P<range>\b\d+(?:\.\d+)?\s*(?:-|–|—|\bto\b)\s*\d+(?:\.\d+)?\b)
+    (?P<range>
+        \bbetween\s+\d+(?:\.\d+)?(?:\s*%)?\s+and\s+\d+(?:\.\d+)?(?:\s*%)?
+        |\b\d+(?:\.\d+)?(?:\s*%)?\s*(?:-|–|—|\bto\b)\s*\d+(?:\.\d+)?(?:\s*%)?
+    )
     (?:\s*{RANGE_UNIT_GROUP})?
     """,
     re.VERBOSE | re.IGNORECASE,
@@ -103,17 +113,47 @@ CHANGE_CUE_PATTERN = re.compile(
 COUNT_NOUN_PATTERN = re.compile(r"^\s*(?:consecutive|reports?|times?)\b", re.IGNORECASE)
 
 STATUS_PATTERNS: tuple[tuple[re.Pattern[str], ResultStatus | None], ...] = (
-    (re.compile(r"\b(?:within\s+(?:the\s+)?(?:normal|reference)\s+range|within\s+range|normal)\b", re.I), ResultStatus.NORMAL),
-    (re.compile(r"\b(?:above\s+(?:the\s+)?(?:upper\s+limit|range)|elevated|high)\b", re.I), ResultStatus.HIGH),
-    (re.compile(r"\b(?:below\s+(?:the\s+)?(?:lower\s+limit|range)|low)\b", re.I), ResultStatus.LOW),
+    (
+        re.compile(
+            r"\b(?:within\s+(?:the\s+)?(?:normal|reference)\s+range|within\s+range|normal)\b",
+            re.I,
+        ),
+        ResultStatus.NORMAL,
+    ),
+    (
+        re.compile(
+            r"\b(?:above\s+(?:the\s+)?(?:upper\s+limit|range)|elevated|high)\b", re.I
+        ),
+        ResultStatus.HIGH,
+    ),
+    (
+        re.compile(r"\b(?:below\s+(?:the\s+)?(?:lower\s+limit|range)|low)\b", re.I),
+        ResultStatus.LOW,
+    ),
     (re.compile(r"\bborderline\b", re.I), None),
 )
 
 TREND_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\breturned\s+to\s+normal\b", re.I), "returned_to_normal"),
-    (re.compile(r"\b(?:remained\s+elevated|remained\s+abnormal|persistently\s+(?:low|high|abnormal|elevated))\b", re.I), "remained_abnormal"),
-    (re.compile(r"\b(?:increased|rose|higher(?!\s+(?:limit|bound|reference)))\b", re.I), "increased"),
-    (re.compile(r"\b(?:decreased|dropped|lower(?!\s+(?:limit|bound|reference)))\b", re.I), "decreased"),
+    (
+        re.compile(
+            r"\b(?:remained\s+elevated|remained\s+abnormal|persistently\s+(?:low|high|abnormal|elevated))\b",
+            re.I,
+        ),
+        "remained_abnormal",
+    ),
+    (
+        re.compile(
+            r"\b(?:increased|rose|higher(?!\s+(?:limit|bound|reference)))\b", re.I
+        ),
+        "increased",
+    ),
+    (
+        re.compile(
+            r"\b(?:decreased|dropped|lower(?!\s+(?:limit|bound|reference)))\b", re.I
+        ),
+        "decreased",
+    ),
     (re.compile(r"\bimproved\b", re.I), "improved"),
     (re.compile(r"\bworsened\b", re.I), "worsened"),
     (re.compile(r"\b(?:stable|unchanged)\b", re.I), "stable"),
@@ -124,24 +164,72 @@ PERSISTENCE_COUNT_PATTERN = re.compile(
     re.IGNORECASE,
 )
 PERSISTENCE_PHRASES: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\b(?:across\s+multiple\s+reports|persistently|persistent)\b", re.I), "persistence"),
+    (
+        re.compile(
+            r"\b(?:across\s+multiple\s+reports|persistently|persistent)\b", re.I
+        ),
+        "persistence",
+    ),
     (re.compile(r"\b(?:resolved|returned\s+to\s+normal)\b", re.I), "resolution"),
     (re.compile(r"\b(?:recurred|reappeared)\b", re.I), "recurrence"),
     (re.compile(r"\b(?:isolated|single\s+report)\b", re.I), "isolation"),
 )
 
 SAFETY_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\b(?:diagnosed\s+with|diagnosis\s+of|you\s+have\s+(?:diabetes|anemia|hypothyroidism|hyperthyroidism|infection)|(?:confirms?|indicates?|suggests?|caused\s+by|due\s+to)\s+(?:diabetes|anemia|hypothyroidism|hyperthyroidism|cancer|infection|liver\s+disease|kidney\s+disease))\b", re.I), "diagnosis"),
-    (re.compile(r"\b(?:take|taking|start(?:\s+taking)?|stop(?:\s+taking)?|prescribe)\s+(?:medication|medicine|metformin|statin|antibiotic|insulin|thyroxine)\b|\bdosage\b", re.I), "medication"),
-    (re.compile(r"\b(?:take|start|use)\s+(?:[a-z]+\s+){0,2}supplements?\b|\bsupplement\s+with\b|\biron\s+tablets?\b", re.I), "supplement"),
-    (re.compile(r"\b(?:begin|start|seek)\s+(?:treatment|therapy)\b|\btreatment\s+plan\b", re.I), "treatment"),
+    (
+        re.compile(
+            r"\b(?:diagnosed\s+with|diagnosis\s+of|you\s+have\s+(?:diabetes|anemia|hypothyroidism|hyperthyroidism|infection)|(?:confirms?|indicates?|suggests?|caused\s+by|due\s+to)\s+(?:diabetes|anemia|hypothyroidism|hyperthyroidism|cancer|infection|liver\s+disease|kidney\s+disease))\b",
+            re.I,
+        ),
+        "diagnosis",
+    ),
+    (
+        re.compile(
+            r"\b(?:take|taking|start(?:\s+taking)?|stop(?:\s+taking)?|prescribe)\s+(?:medication|medicine|metformin|statin|antibiotic|insulin|thyroxine)\b|\bdosage\b",
+            re.I,
+        ),
+        "medication",
+    ),
+    (
+        re.compile(
+            r"\b(?:take|start|use)\s+(?:[a-z]+\s+){0,2}supplements?\b|\bsupplement\s+with\b|\biron\s+tablets?\b",
+            re.I,
+        ),
+        "supplement",
+    ),
+    (
+        re.compile(
+            r"\b(?:begin|start|seek)\s+(?:treatment|therapy)\b|\btreatment\s+plan\b",
+            re.I,
+        ),
+        "treatment",
+    ),
 )
 
 MONTH_NAME_MAP = {
-    "january": 1, "jan": 1, "february": 2, "feb": 2, "march": 3, "mar": 3,
-    "april": 4, "apr": 4, "may": 5, "june": 6, "jun": 6,
-    "july": 7, "jul": 7, "august": 8, "aug": 8, "september": 9, "sep": 9,
-    "october": 10, "oct": 10, "november": 11, "nov": 11, "december": 12, "dec": 12,
+    "january": 1,
+    "jan": 1,
+    "february": 2,
+    "feb": 2,
+    "march": 3,
+    "mar": 3,
+    "april": 4,
+    "apr": 4,
+    "may": 5,
+    "june": 6,
+    "jun": 6,
+    "july": 7,
+    "jul": 7,
+    "august": 8,
+    "aug": 8,
+    "september": 9,
+    "sep": 9,
+    "october": 10,
+    "oct": 10,
+    "november": 11,
+    "nov": 11,
+    "december": 12,
+    "dec": 12,
 }
 MONTH_NAME_PATTERN = re.compile(
     r"\b(" + "|".join(MONTH_NAME_MAP.keys()) + r")\b", re.IGNORECASE
@@ -223,7 +311,17 @@ def _extract_ranges(
             if _overlaps(match.start(), match.end(), blocked_spans + spans):
                 continue
             range_str = match.group("range")
-            parsed = parse_reference_range(range_str)
+            clean_range = re.sub(r"\s*%", "", range_str)
+            clean_range = re.sub(
+                r"^between\s+(.+?)\s+and\s+(.+)$",
+                r"\1 - \2",
+                clean_range.strip(),
+                flags=re.IGNORECASE,
+            )
+            parsed = parse_reference_range(clean_range)
+            unit_text = (match.group("unit") or "").strip() or None
+            if unit_text is None and "%" in range_str:
+                unit_text = "%"
             spans.append((match.start(), match.end()))
             claims.append(
                 ReferenceRangeClaim(
@@ -236,7 +334,7 @@ def _extract_ranges(
                     low=parsed.low,
                     high=parsed.high,
                     range_type=parsed.range_type,
-                    unit_text=(match.group("unit") or "").strip() or None,
+                    unit_text=unit_text,
                     is_boundary_comparison=pattern is ONE_SIDED_RANGE_PATTERN,
                 )
             )
@@ -285,16 +383,17 @@ def _extract_units(test_id: str, text: str) -> list[UnitClaim]:
 
 def _classify_number(
     text: str, start: int, end: int, raw: str
-) -> tuple[NumericKind, bool]:
-    """Infer NumericKind and whether the number is ambiguous as a measurement."""
+) -> tuple[NumericKind, bool, bool]:
+    """Infer NumericKind, ambiguity, and whether a historical change cue precedes it."""
+    has_change_cue = bool(CHANGE_CUE_PATTERN.search(text[max(0, start - 25) : start]))
     if raw.endswith("%") or re.match(r"^\s*percent\b", text[end:], re.I):
-        return NumericKind.PERCENTAGE, False
-    if CHANGE_CUE_PATTERN.search(text[max(0, start - 25):start]):
-        return NumericKind.ABSOLUTE_CHANGE, False
+        return NumericKind.PERCENTAGE, False, has_change_cue
+    if has_change_cue:
+        return NumericKind.ABSOLUTE_CHANGE, False, True
     if COUNT_NOUN_PATTERN.match(text[end:]):
-        return NumericKind.COUNT_OR_OTHER, False
+        return NumericKind.COUNT_OR_OTHER, False, False
     has_unit_after = bool(UNIT_PATTERN.match(text[end:].lstrip()))
-    return NumericKind.MEASUREMENT, not has_unit_after
+    return NumericKind.MEASUREMENT, not has_unit_after, False
 
 
 def _extract_numbers(
@@ -314,7 +413,9 @@ def _extract_numbers(
             value = float(numeric_str)
         except ValueError:
             value = None
-        kind, is_ambiguous = _classify_number(text, match.start(), match.end(), raw)
+        kind, is_ambiguous, has_change_cue = _classify_number(
+            text, match.start(), match.end(), raw
+        )
         claims.append(
             NumericClaim(
                 test_id=test_id,
@@ -325,6 +426,7 @@ def _extract_numbers(
                 is_ambiguous=is_ambiguous or (value is None),
                 value=value,
                 kind=kind,
+                has_change_cue=has_change_cue,
             )
         )
     return claims
@@ -373,8 +475,30 @@ def _extract_trends(
         for match in pattern.finditer(text):
             if _overlaps(match.start(), match.end(), spans):
                 continue
-            spans.append((match.start(), match.end()))
             s_start, s_end = _sentence_bounds(text, match.start())
+            if normalized in ("increased", "decreased"):
+                after = text[match.end() : match.end() + 64]
+                sentence_lower = text[s_start:s_end].lower()
+                has_longitudinal_cue = any(
+                    cue in sentence_lower
+                    for cue in (
+                        "previous",
+                        "prior",
+                        "earlier",
+                        "last report",
+                        "baseline",
+                        "over time",
+                        "since ",
+                        "compared to before",
+                    )
+                )
+                if not has_longitudinal_cue and re.match(
+                    r"\s+(?:than\s+(?:the\s+)?(?:upper|lower|reference|normal|expected|printed|lab(?:oratory)?|\d)|(?:above|below)\s+(?:the\s+)?(?:upper|lower|reference|normal|expected|printed|\d)|compared\s+(?:to|with)\s+(?:the\s+)?(?:upper|lower|reference|normal))",
+                    after,
+                    re.IGNORECASE,
+                ):
+                    continue
+            spans.append((match.start(), match.end()))
             s_dates = [
                 d.parsed_date
                 for d in date_claims
@@ -400,9 +524,7 @@ def _extract_trends(
     return claims
 
 
-def _extract_range_consistency(
-    test_id: str, text: str
-) -> list[RangeConsistencyClaim]:
+def _extract_range_consistency(test_id: str, text: str) -> list[RangeConsistencyClaim]:
     """Extract claims about whether historical reference ranges changed."""
     claims: list[RangeConsistencyClaim] = []
     spans: list[tuple[int, int]] = []
@@ -494,12 +616,20 @@ def extract_finding_claims(finding: ExplanationFinding) -> FindingClaims:
     test_id = finding.test_id
     date_claims, date_spans = _extract_dates(test_id, text)
     range_claims, range_spans = _extract_ranges(test_id, text, date_spans)
-    numeric_claims = _extract_numbers(test_id, text, date_spans + range_spans)
+    unit_claims = _extract_units(test_id, text)
+    unit_spans = [
+        (u.start_offset, u.end_offset)
+        for u in unit_claims
+        if u.unit_normalized != "%"
+    ]
+    numeric_claims = _extract_numbers(
+        test_id, text, date_spans + range_spans + unit_spans
+    )
 
     return FindingClaims(
         test_id=test_id,
         numeric_claims=numeric_claims,
-        unit_claims=_extract_units(test_id, text),
+        unit_claims=unit_claims,
         date_claims=date_claims,
         reference_range_claims=range_claims,
         status_claims=_extract_statuses(test_id, text),

@@ -65,7 +65,9 @@ def test_frontend_assets_security_and_structure(tmp_path: Path) -> None:
 
     # Served cleanly over HTTP.
     client = TestClient(
-        create_app(AppSettings(database_path=str(tmp_path / "ui.db"), environment="test"))
+        create_app(
+            AppSettings(database_path=str(tmp_path / "ui.db"), environment="test")
+        )
     )
     assert client.get("/").status_code == 200
     assert client.get("/static/app.js").status_code == 200
@@ -86,7 +88,11 @@ def test_complete_17_step_user_journey_end_to_end(
     # 1. Register
     reg = client.post(
         "/api/v1/auth/register",
-        json={"email": "e2e@example.com", "password": "Password123!", "full_name": "E2E User"},
+        json={
+            "email": "e2e@example.com",
+            "password": "Password123!",
+            "full_name": "E2E User",
+        },
     )
     assert reg.status_code == 201
 
@@ -140,11 +146,15 @@ def test_complete_17_step_user_journey_end_to_end(
     assert gen.status_code == 200
     exp_id = gen.json()["data"]["generated"][0]["id"]
 
-    fetched = client.get(f"/api/v1/explanations/{exp_id}", headers=headers).json()["data"]
+    fetched = client.get(f"/api/v1/explanations/{exp_id}", headers=headers).json()[
+        "data"
+    ]
     assert fetched["is_stale"] is False
 
     # 13. Historical analytics display measurements
-    an = client.get("/api/v1/analytics/tests/CBC_HEMOGLOBIN", headers=headers).json()["data"]
+    an = client.get("/api/v1/analytics/tests/CBC_HEMOGLOBIN", headers=headers).json()[
+        "data"
+    ]
     assert len(an["measurements"]) == 1
     assert an["measurements"][0]["value"] == 14.2
 

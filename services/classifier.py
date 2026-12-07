@@ -35,10 +35,16 @@ def classify_value(value: float, reference: ParsedRange) -> ResultStatus:
         return ResultStatus.NORMAL
 
     if reference.range_type == RangeType.UPPER_ONLY:
-        return ResultStatus.HIGH if _is_above_high(value, reference) else ResultStatus.NORMAL
+        return (
+            ResultStatus.HIGH
+            if _is_above_high(value, reference)
+            else ResultStatus.NORMAL
+        )
 
     if reference.range_type == RangeType.LOWER_ONLY:
-        return ResultStatus.LOW if _is_below_low(value, reference) else ResultStatus.NORMAL
+        return (
+            ResultStatus.LOW if _is_below_low(value, reference) else ResultStatus.NORMAL
+        )
 
     return ResultStatus.UNKNOWN
 

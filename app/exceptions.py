@@ -92,7 +92,9 @@ def register_exception_handlers(app: FastAPI) -> None:
             message=exc.message,
             error=ApiError(code=exc.error_code, detail=exc.message),
         )
-        return JSONResponse(status_code=exc.status_code, content=payload.model_dump(mode="json"))
+        return JSONResponse(
+            status_code=exc.status_code, content=payload.model_dump(mode="json")
+        )
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(
@@ -125,10 +127,14 @@ def register_exception_handlers(app: FastAPI) -> None:
             message=detail,
             error=ApiError(code=f"http_{exc.status_code}", detail=detail),
         )
-        return JSONResponse(status_code=exc.status_code, content=payload.model_dump(mode="json"))
+        return JSONResponse(
+            status_code=exc.status_code, content=payload.model_dump(mode="json")
+        )
 
     @app.exception_handler(Exception)
-    async def handle_unexpected_error(_request: Request, exc: Exception) -> JSONResponse:
+    async def handle_unexpected_error(
+        _request: Request, exc: Exception
+    ) -> JSONResponse:
         logger.exception("Unhandled application error: %s", type(exc).__name__)
         payload = ApiResponse[None](
             success=False,

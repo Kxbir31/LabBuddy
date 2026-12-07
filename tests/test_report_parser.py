@@ -32,7 +32,9 @@ def test_immutable_range_preserves_each_results_own_bounds() -> None:
             value_text="11.5",
             unit_text="g/dL",
             range_text="12-16",
-            source=SourceInfo(page_number=1, position=1, method=ExtractionMethod.TABLE, raw_text=""),
+            source=SourceInfo(
+                page_number=1, position=1, method=ExtractionMethod.TABLE, raw_text=""
+            ),
         ),
         catalog,
     )
@@ -42,7 +44,9 @@ def test_immutable_range_preserves_each_results_own_bounds() -> None:
             value_text="11.5",
             unit_text="g/dL",
             range_text="11-15",
-            source=SourceInfo(page_number=1, position=2, method=ExtractionMethod.TABLE, raw_text=""),
+            source=SourceInfo(
+                page_number=1, position=2, method=ExtractionMethod.TABLE, raw_text=""
+            ),
         ),
         catalog,
     )
@@ -59,8 +63,14 @@ def test_duplicate_handling_collapses_identical_and_flags_conflicting() -> None:
         file_hash="abc",
         page_texts=["page 1"],
         raw_rows=[
-            RawTableRow(page_number=1, row_index=1, cells=["Hb", "14.0", "g/dL", "13-17"]),
-            RawTableRow(page_number=1, row_index=2, cells=["Hemoglobin", "14.0", "g/dL", "13-17"]),
+            RawTableRow(
+                page_number=1, row_index=1, cells=["Hb", "14.0", "g/dL", "13-17"]
+            ),
+            RawTableRow(
+                page_number=1,
+                row_index=2,
+                cells=["Hemoglobin", "14.0", "g/dL", "13-17"],
+            ),
         ],
         metadata=ReportMetadata(report_date=None, lab_name=None, page_count=1),
     )
@@ -72,8 +82,14 @@ def test_duplicate_handling_collapses_identical_and_flags_conflicting() -> None:
         file_hash="def",
         page_texts=["page 1"],
         raw_rows=[
-            RawTableRow(page_number=1, row_index=1, cells=["Hb", "14.0", "g/dL", "13-17"]),
-            RawTableRow(page_number=1, row_index=2, cells=["Hemoglobin", "12.0", "g/dL", "13-17"]),
+            RawTableRow(
+                page_number=1, row_index=1, cells=["Hb", "14.0", "g/dL", "13-17"]
+            ),
+            RawTableRow(
+                page_number=1,
+                row_index=2,
+                cells=["Hemoglobin", "12.0", "g/dL", "13-17"],
+            ),
         ],
         metadata=ReportMetadata(report_date=None, lab_name=None, page_count=1),
     )
