@@ -17,6 +17,7 @@ from app.config import AppSettings, get_app_settings
 from app.exceptions import register_exception_handlers
 from app.middleware import RequestLoggingMiddleware
 from database.repository import ReportRepository
+from services.application.auth_service import AuthRateLimiter
 
 
 def _configure_logging(level_name: str) -> None:
@@ -33,14 +34,19 @@ def create_app(app_settings: AppSettings | None = None) -> FastAPI:
     settings = app_settings or get_app_settings()
     _configure_logging(settings.log_level)
 
-    # Ensure database schema exists at startup.
-    ReportRepository(Path(settings.database_path))
+    # Ensure database schema exists once at startup and share repository instance.
+    repository = ReportRepository(Path(settings.database_path))
 
     app = FastAPI(
         title=settings.app_name,
         version=settings.app_version,
         docs_url="/api/docs",
         redoc_url="/api/redoc",
+    )
+    app.state.repository = repository
+    app.state.auth_rate_limiter = AuthRateLimiter(
+        max_attempts=settings.auth_rate_limit_max_attempts,
+        window_seconds=settings.auth_rate_limit_window_seconds,
     )
     app.dependency_overrides[get_app_settings] = lambda: settings
 

@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from fastapi import Depends
+from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.config import AppSettings, get_app_settings
@@ -11,7 +11,7 @@ from config.settings import Settings, get_settings
 from database.models import StoredUser
 from database.repository import ReportRepository
 from services.application.analytics_service import AnalyticsService
-from services.application.auth_service import AuthService
+from services.application.auth_service import AuthRateLimiter, AuthService
 from services.application.explanation_app_service import ExplanationAppService
 from services.application.report_service import ReportAppService
 
@@ -23,11 +23,9 @@ def get_ai_settings() -> Settings:
     return get_settings()
 
 
-def get_repository(
-    app_settings: AppSettings = Depends(get_app_settings),
-) -> ReportRepository:
-    """Provide ReportRepository bound to configured database path."""
-    return ReportRepository(Path(app_settings.database_path))
+def get_repository(request: Request) -> ReportRepository:
+    """Provide the startup-initialized ReportRepository from app.state."""
+    return request.app.state.repository
 
 
 def get_auth_service(
@@ -36,6 +34,11 @@ def get_auth_service(
 ) -> AuthService:
     """Provide AuthService configured with session TTL."""
     return AuthService(repository, session_ttl_hours=app_settings.session_ttl_hours)
+
+
+def get_auth_rate_limiter(request: Request) -> AuthRateLimiter:
+    """Provide app-scoped AuthRateLimiter stored on app.state."""
+    return request.app.state.auth_rate_limiter
 
 
 def get_current_token(

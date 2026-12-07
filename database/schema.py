@@ -175,7 +175,12 @@ def initialize_schema(connection: sqlite3.Connection) -> None:
         CREATE_USER_SESSIONS_TABLE,
         CREATE_USER_SESSIONS_INDEX,
     )
-    with connection:
+    connection.execute("BEGIN;")
+    try:
         for statement in statements:
             connection.execute(statement)
         connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise

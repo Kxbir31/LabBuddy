@@ -74,6 +74,13 @@ class ProcessingError(AppError):
     error_code = "processing_error"
 
 
+class RateLimitError(AppError):
+    """Raised when an endpoint exceeds allowed request rate."""
+
+    status_code = status.HTTP_429_TOO_MANY_REQUESTS
+    error_code = "rate_limit_exceeded"
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """Attach centralized JSON exception handlers without exposing stack traces."""
 

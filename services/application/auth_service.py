@@ -4,9 +4,18 @@ import datetime
 import hashlib
 import hmac
 import secrets
+import sqlite3
+import threading
+import time
 import uuid
+from collections import deque
 
-from app.exceptions import AuthenticationError, ConflictError, ValidationAppError
+from app.exceptions import (
+    AuthenticationError,
+    ConflictError,
+    RateLimitError,
+    ValidationAppError,
+)
 from database.models import StoredUser
 from database.repository import ReportRepository
 
@@ -81,12 +90,15 @@ class AuthService:
 
         user_id = str(uuid.uuid4())
         pw_hash = hash_password(password)
-        user = self.repository.create_user(
-            user_id=user_id,
-            email=normalized_email,
-            full_name=cleaned_name,
-            password_hash=pw_hash,
-        )
+        try:
+            user = self.repository.create_user(
+                user_id=user_id,
+                email=normalized_email,
+                full_name=cleaned_name,
+                password_hash=pw_hash,
+            )
+        except sqlite3.IntegrityError as exc:
+            raise ConflictError("An account with this email already exists.") from exc
         token, expires_at = self._issue_session(user.id)
         return user, token, expires_at
 
@@ -128,3 +140,27 @@ class AuthService:
             expires_at=expires_at,
         )
         return token, expires_at
+
+
+class AuthRateLimiter:
+    """Thread-safe sliding-window rate limiter for authentication endpoints."""
+
+    def __init__(self, max_attempts: int = 15, window_seconds: int = 60) -> None:
+        self.max_attempts = max_attempts
+        self.window_seconds = window_seconds
+        self._lock = threading.Lock()
+        self._attempts: dict[str, deque[float]] = {}
+
+    def check_and_record(self, key: str) -> None:
+        """Record an attempt for key and raise RateLimitError if limit exceeded."""
+        now = time.monotonic()
+        cutoff = now - self.window_seconds
+        with self._lock:
+            bucket = self._attempts.setdefault(key, deque())
+            while bucket and bucket[0] <= cutoff:
+                bucket.popleft()
+            if len(bucket) >= self.max_attempts:
+                raise RateLimitError(
+                    "Too many authentication attempts. Please wait and try again."
+                )
+            bucket.append(now)

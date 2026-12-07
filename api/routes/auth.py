@@ -1,12 +1,17 @@
 """Authentication routes: register, login, logout, and current user."""
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Request, status
 
 from api.schemas.auth import AuthTokenData, LoginRequest, RegisterRequest, UserPublic
 from api.schemas.common import ApiResponse
-from app.dependencies import get_auth_service, get_current_token, get_current_user
+from app.dependencies import (
+    get_auth_rate_limiter,
+    get_auth_service,
+    get_current_token,
+    get_current_user,
+)
 from database.models import StoredUser
-from services.application.auth_service import AuthService
+from services.application.auth_service import AuthRateLimiter, AuthService
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 
@@ -27,10 +32,14 @@ def _to_public_user(user: StoredUser) -> UserPublic:
     status_code=status.HTTP_201_CREATED,
 )
 def register(
+    request: Request,
     payload: RegisterRequest,
     auth_service: AuthService = Depends(get_auth_service),
+    rate_limiter: AuthRateLimiter = Depends(get_auth_rate_limiter),
 ) -> ApiResponse[AuthTokenData]:
     """Register a new user and return a bearer session token."""
+    client_ip = request.client.host if request.client else "unknown"
+    rate_limiter.check_and_record(f"register:{client_ip}")
     user, token, expires_at = auth_service.register(
         email=payload.email,
         password=payload.password,
@@ -49,10 +58,14 @@ def register(
 
 @router.post("/login", response_model=ApiResponse[AuthTokenData])
 def login(
+    request: Request,
     payload: LoginRequest,
     auth_service: AuthService = Depends(get_auth_service),
+    rate_limiter: AuthRateLimiter = Depends(get_auth_rate_limiter),
 ) -> ApiResponse[AuthTokenData]:
     """Authenticate credentials and return a bearer session token."""
+    client_ip = request.client.host if request.client else "unknown"
+    rate_limiter.check_and_record(f"login:{client_ip}")
     user, token, expires_at = auth_service.login(
         email=payload.email,
         password=payload.password,

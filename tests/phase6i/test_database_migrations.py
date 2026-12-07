@@ -212,10 +212,15 @@ def test_initialize_schema_rolls_back_on_failure(tmp_path: Path) -> None:
     conn = open_connection(db_path)
     try:
         initialize_schema(conn)
+        conn.execute("BEGIN;")
         with pytest.raises(sqlite3.OperationalError):
-            with conn:
+            try:
                 conn.execute("CREATE TABLE temp_migration_check (id INTEGER PRIMARY KEY);")
                 conn.execute("INVALID SQL STATEMENT;")
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
         row = conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='temp_migration_check';"
         ).fetchone()
