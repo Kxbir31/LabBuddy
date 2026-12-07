@@ -3,10 +3,16 @@
 from pathlib import Path
 
 from fastapi import Depends
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.config import AppSettings, get_app_settings
+from app.exceptions import AuthenticationError
 from config.settings import Settings, get_settings
+from database.models import StoredUser
 from database.repository import ReportRepository
+from services.application.auth_service import AuthService
+
+_bearer_scheme = HTTPBearer(auto_error=False)
 
 
 def get_ai_settings() -> Settings:
@@ -19,3 +25,28 @@ def get_repository(
 ) -> ReportRepository:
     """Provide ReportRepository bound to configured database path."""
     return ReportRepository(Path(app_settings.database_path))
+
+
+def get_auth_service(
+    repository: ReportRepository = Depends(get_repository),
+    app_settings: AppSettings = Depends(get_app_settings),
+) -> AuthService:
+    """Provide AuthService configured with session TTL."""
+    return AuthService(repository, session_ttl_hours=app_settings.session_ttl_hours)
+
+
+def get_current_token(
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
+) -> str:
+    """Extract bearer token from Authorization header."""
+    if credentials is None or credentials.scheme.lower() != "bearer" or not credentials.credentials:
+        raise AuthenticationError("Authentication credentials were not provided.")
+    return credentials.credentials
+
+
+def get_current_user(
+    token: str = Depends(get_current_token),
+    auth_service: AuthService = Depends(get_auth_service),
+) -> StoredUser:
+    """Resolve authenticated user from the verified bearer session token."""
+    return auth_service.authenticate_token(token)

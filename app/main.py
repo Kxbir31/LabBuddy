@@ -6,6 +6,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from api.routes.auth import router as auth_router
 from api.routes.health import router as health_router
 from app.config import AppSettings, get_app_settings
 from app.exceptions import register_exception_handlers
@@ -49,6 +50,7 @@ def create_app(app_settings: AppSettings | None = None) -> FastAPI:
     register_exception_handlers(app)
 
     app.include_router(health_router)
+    app.include_router(auth_router)
     return app
 
 

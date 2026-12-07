@@ -17,6 +17,8 @@ from database.models import (
     StoredExplanationNote,
     StoredReport,
     StoredResult,
+    StoredSession,
+    StoredUser,
     TestProfile,
     TransitionRecord,
 )
@@ -683,5 +685,160 @@ class ReportRepository:
             ).fetchall()
             active_ids = {row["id"] for row in rows}
             return all(rid in active_ids for rid in report_ids)
+        finally:
+            connection.close()
+
+    def get_explanation_by_id(
+        self, user_id: str, explanation_id: int
+    ) -> StoredExplanationNote | None:
+        """Return one explanation note by id if owned by user_id, else None."""
+        connection = open_connection(self.db_path)
+        try:
+            row = connection.execute(
+                "SELECT an.* FROM analysis_notes an "
+                "JOIN reports rp ON rp.id = an.report_id "
+                "WHERE rp.user_id = ? AND an.id = ?;",
+                (user_id, explanation_id),
+            ).fetchone()
+            if row is None:
+                return None
+            note = _try_row_to_explanation_note(row)
+            if note is None or note.user_id != user_id:
+                return None
+            return note
+        finally:
+            connection.close()
+
+    def create_user(
+        self,
+        user_id: str,
+        email: str,
+        full_name: str,
+        password_hash: str,
+    ) -> StoredUser:
+        """Persist a new user account."""
+        created_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        connection = open_connection(self.db_path)
+        try:
+            with connection:
+                connection.execute(
+                    "INSERT INTO users (id, email, full_name, password_hash, is_active, created_at) "
+                    "VALUES (?, ?, ?, ?, 1, ?);",
+                    (user_id, email, full_name, password_hash, created_at),
+                )
+            return StoredUser(
+                id=user_id,
+                email=email,
+                full_name=full_name,
+                password_hash=password_hash,
+                is_active=True,
+                created_at=datetime.datetime.fromisoformat(created_at),
+            )
+        finally:
+            connection.close()
+
+    def get_user_by_email(self, email: str) -> StoredUser | None:
+        """Return user matching normalized email or None."""
+        connection = open_connection(self.db_path)
+        try:
+            row = connection.execute(
+                "SELECT * FROM users WHERE email = ?;", (email,)
+            ).fetchone()
+            if row is None:
+                return None
+            return StoredUser(
+                id=row["id"],
+                email=row["email"],
+                full_name=row["full_name"],
+                password_hash=row["password_hash"],
+                is_active=bool(row["is_active"]),
+                created_at=datetime.datetime.fromisoformat(row["created_at"]),
+            )
+        finally:
+            connection.close()
+
+    def get_user_by_id(self, user_id: str) -> StoredUser | None:
+        """Return user matching user_id or None."""
+        connection = open_connection(self.db_path)
+        try:
+            row = connection.execute(
+                "SELECT * FROM users WHERE id = ?;", (user_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            return StoredUser(
+                id=row["id"],
+                email=row["email"],
+                full_name=row["full_name"],
+                password_hash=row["password_hash"],
+                is_active=bool(row["is_active"]),
+                created_at=datetime.datetime.fromisoformat(row["created_at"]),
+            )
+        finally:
+            connection.close()
+
+    def create_session(
+        self,
+        token_hash: str,
+        user_id: str,
+        expires_at: datetime.datetime,
+    ) -> StoredSession:
+        """Persist a new hashed session token."""
+        created_at = datetime.datetime.now(datetime.timezone.utc)
+        connection = open_connection(self.db_path)
+        try:
+            with connection:
+                connection.execute(
+                    "INSERT INTO user_sessions (token_hash, user_id, expires_at, created_at, revoked_at) "
+                    "VALUES (?, ?, ?, ?, NULL);",
+                    (token_hash, user_id, expires_at.isoformat(), created_at.isoformat()),
+                )
+            return StoredSession(
+                token_hash=token_hash,
+                user_id=user_id,
+                expires_at=expires_at,
+                created_at=created_at,
+                revoked_at=None,
+            )
+        finally:
+            connection.close()
+
+    def get_active_session(
+        self, token_hash: str, now: datetime.datetime
+    ) -> StoredSession | None:
+        """Return active, non-expired, non-revoked session or None."""
+        connection = open_connection(self.db_path)
+        try:
+            row = connection.execute(
+                "SELECT * FROM user_sessions WHERE token_hash = ? AND revoked_at IS NULL;",
+                (token_hash,),
+            ).fetchone()
+            if row is None:
+                return None
+            expires_at = datetime.datetime.fromisoformat(row["expires_at"])
+            if expires_at <= now:
+                return None
+            return StoredSession(
+                token_hash=row["token_hash"],
+                user_id=row["user_id"],
+                expires_at=expires_at,
+                created_at=datetime.datetime.fromisoformat(row["created_at"]),
+                revoked_at=None,
+            )
+        finally:
+            connection.close()
+
+    def revoke_session(self, token_hash: str) -> bool:
+        """Revoke an active session token; return True if a row was updated."""
+        revoked_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        connection = open_connection(self.db_path)
+        try:
+            with connection:
+                cursor = connection.execute(
+                    "UPDATE user_sessions SET revoked_at = ? "
+                    "WHERE token_hash = ? AND revoked_at IS NULL;",
+                    (revoked_at, token_hash),
+                )
+                return cursor.rowcount > 0
         finally:
             connection.close()
