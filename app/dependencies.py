@@ -1,7 +1,5 @@
 """FastAPI dependency injection providers for settings, repository, and services."""
 
-from pathlib import Path
-
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 

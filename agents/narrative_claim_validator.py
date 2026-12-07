@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
 from agents.explanation_schemas import (
-    ExplanationFinding,
     ExplanationResponse,
     ProfileSummaryContext,
     ReportExplanationContext,

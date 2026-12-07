@@ -384,7 +384,7 @@ class ExplanationAppService:
         referenced_report_ids = sorted(
             {
                 report_id,
-                *(obs.report_id for tc in context.tests for obs in tc.history),
+                *(obs.report_id for tc in context.tests for obs in tc.observations),
             }
         )
         warnings = [
