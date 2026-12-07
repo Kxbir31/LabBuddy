@@ -13,7 +13,7 @@ from google.genai import types
 from pydantic import BaseModel
 
 PRIMARY_MODEL = "groq/openai/gpt-oss-20b"
-FALLBACK_MODEL = "groq/llama-3.3-70b-versatile"
+FALLBACK_MODEL = "groq/openai/gpt-oss-120b"
 APP_NAME = "labbuddy_spike"
 USER_ID = "spike_user"
 

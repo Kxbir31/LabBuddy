@@ -3,7 +3,7 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_MODEL_NAME = "groq/openai/gpt-oss-20b"
-DEFAULT_FALLBACK_MODEL_NAME = "groq/llama-3.3-70b-versatile"
+DEFAULT_FALLBACK_MODEL_NAME = "groq/openai/gpt-oss-120b"
 DEFAULT_MAX_PDF_SIZE_MB = 20
 DEFAULT_MIN_READABLE_CHARACTERS = 50
 DEFAULT_DATABASE_PATH = "data/labbuddy.db"
