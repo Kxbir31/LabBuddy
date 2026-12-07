@@ -160,6 +160,31 @@ CREATE_USER_SESSIONS_INDEX = (
     "CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id ON user_sessions(user_id);"
 )
 
+CREATE_REPORT_EXPLANATIONS_TABLE = """
+CREATE TABLE IF NOT EXISTS report_explanations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    report_id INTEGER NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+    report_label TEXT NOT NULL,
+    summary_text TEXT NOT NULL,
+    source TEXT NOT NULL,
+    retried INTEGER NOT NULL DEFAULT 0 CHECK (retried IN (0, 1)),
+    validation_status TEXT NOT NULL,
+    warnings_json TEXT NOT NULL DEFAULT '[]',
+    findings_json TEXT NOT NULL DEFAULT '[]',
+    report_ids_json TEXT NOT NULL DEFAULT '[]',
+    context_fingerprint TEXT NOT NULL,
+    model_name TEXT,
+    schema_version TEXT NOT NULL DEFAULT '1.0',
+    created_at TEXT NOT NULL
+);
+"""
+
+CREATE_REPORT_EXPLANATIONS_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_report_explanations_user_report "
+    "ON report_explanations(user_id, report_id, id DESC);"
+)
+
 
 def initialize_schema(connection: sqlite3.Connection) -> None:
     """Create all tables, indexes, and triggers, and record schema version."""
@@ -174,6 +199,8 @@ def initialize_schema(connection: sqlite3.Connection) -> None:
         CREATE_USERS_TABLE,
         CREATE_USER_SESSIONS_TABLE,
         CREATE_USER_SESSIONS_INDEX,
+        CREATE_REPORT_EXPLANATIONS_TABLE,
+        CREATE_REPORT_EXPLANATIONS_INDEX,
     )
     connection.execute("BEGIN IMMEDIATE;")
     try:

@@ -185,3 +185,41 @@ class StoredSession(BaseModel):
     expires_at: datetime.datetime
     created_at: datetime.datetime
     revoked_at: datetime.datetime | None = None
+
+
+class ReportExplanationCreate(BaseModel):
+    """Input payload for persisting a report-level explanation."""
+
+    report_id: int
+    user_id: str
+    report_label: str
+    summary_text: str
+    source: str
+    retried: bool
+    validation_status: str
+    warnings: list[dict[str, object]]
+    findings: list[dict[str, object]]
+    report_ids: list[int]
+    context_fingerprint: str
+    model_name: str | None = None
+    schema_version: str = "1.0"
+
+
+class StoredReportExplanation(BaseModel):
+    """Persisted report-level explanation stored in report_explanations."""
+
+    id: int
+    report_id: int
+    user_id: str
+    report_label: str
+    summary_text: str
+    source: str
+    retried: bool
+    validation_status: str
+    warnings: list[dict[str, object]]
+    findings: list[dict[str, object]]
+    report_ids: list[int]
+    context_fingerprint: str
+    model_name: str | None = None
+    schema_version: str = "1.0"
+    created_at: datetime.datetime
