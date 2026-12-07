@@ -1,17 +1,17 @@
-"""Application service wrapping Phase 5 explanation generation and history."""
+"""Application service wrapping Phase 5 & Phase 6J-B explanation generation and history."""
 
 import datetime
-import hashlib
-import json
 import math
 
-from agents.explanation_context import build_explanation_context
-from agents.explanation_pipeline import ExplanationPipelineResult, run_explanation_pipeline
-from agents.explanation_schemas import ReportExplanationContext
 from agents.explanation_service import (
-    compute_test_context_fingerprint,
     generate_and_persist_explanation,
     is_explanation_stale,
+)
+from agents.report_explanation_service import (
+    EmptyReportContextError,
+    ExcludedReportError,
+    generate_report_explanation as run_report_explanation,
+    is_report_explanation_stale,
 )
 from api.schemas.common import PaginationMeta
 from api.schemas.explanations import (
@@ -28,21 +28,18 @@ from api.schemas.explanations import (
 from app.exceptions import ProcessingError, ResourceNotFoundError, ValidationAppError
 from config.settings import Settings
 from database.models import (
-    ReportExplanationCreate,
     StoredExplanationNote,
     StoredReport,
     StoredReportExplanation,
-    StoredResult,
 )
 from database.repository import ReportRepository
-from memory.memory_service import rebuild_user_memory
 from services.errors import ReportNotFoundError
 from services.result_schemas import ResultStatus
 from services.test_catalog import load_catalog
 
 
 class ExplanationAppService:
-    """Orchestrates Phase 5 explanation generation, retrieval, and history."""
+    """Orchestrates report-level and backward-compatible test-level explanations."""
 
     def __init__(self, repository: ReportRepository, ai_settings: Settings) -> None:
         self.repository = repository
@@ -56,7 +53,7 @@ class ExplanationAppService:
         user_id: str,
         test_ids: list[str] | None = None,
     ) -> GenerateExplanationsData:
-        """Generate, validate, and persist explanations using the Phase 5 pipeline."""
+        """Generate, validate, and persist test-level explanations (Phase 5/6E compatibility)."""
         available_test_ids = set(self.repository.get_user_test_ids(user_id))
         if not available_test_ids:
             raise ValidationAppError(
@@ -110,7 +107,7 @@ class ExplanationAppService:
         test_id: str | None = None,
         source: str | None = None,
     ) -> ExplanationListData:
-        """List stored explanations for the authenticated user (newest first)."""
+        """List stored test-level explanations for the authenticated user (newest first)."""
         target_test_ids = (
             [test_id] if test_id else self.repository.get_user_test_ids(user_id)
         )
@@ -119,9 +116,6 @@ class ExplanationAppService:
             all_notes.extend(
                 self.repository.get_explanation_history(user_id, tid, source=source)
             )
-        # Also include notes for tests whose reports might have been excluded
-        # if test_id was not specified: get_user_test_ids excludes excluded reports,
-        # so let's also scan owned reports' notes to ensure complete history visibility.
         if not test_id:
             seen_ids = {n.id for n in all_notes}
             for rep in self.repository.list_reports(user_id):
@@ -148,7 +142,7 @@ class ExplanationAppService:
         )
 
     def get_explanation(self, user_id: str, explanation_id: int) -> ExplanationNoteView:
-        """Return one owned explanation note or raise ResourceNotFoundError."""
+        """Return one owned test-level explanation note or raise ResourceNotFoundError."""
         note = self.repository.get_explanation_by_id(user_id, explanation_id)
         if note is None:
             raise ResourceNotFoundError(f"Explanation #{explanation_id} not found.")
@@ -162,9 +156,8 @@ class ExplanationAppService:
         page_size: int = 20,
         source: str | None = None,
     ) -> ExplanationHistoryData:
-        """Return chronological explanation history for a single test."""
+        """Return chronological test-level explanation history for a single test."""
         notes = self.repository.get_explanation_history(user_id, test_id, source=source)
-        # Order newest first for history comparison UI while preserving all records.
         ordered = list(reversed(notes))
         total = len(ordered)
         total_pages = max(1, math.ceil(total / page_size)) if total > 0 else 1
@@ -219,12 +212,13 @@ class ExplanationAppService:
             disclaimer=MEDICAL_DISCLAIMER,
         )
 
+    # ---- Report-Centric Explanations (Phase 6J-B) ----
+
     def list_report_summaries(self, user_id: str) -> list[ReportExplanationListItem]:
         """List all user reports with stable labels and report-explanation status."""
         reports = self.repository.list_reports(user_id)
         items: list[ReportExplanationListItem] = []
         for idx, rep in enumerate(reports, start=1):
-            label = f"Lab Report {idx}"
             verified = self.repository.get_verified_results_for_report(
                 user_id, rep.id, include_excluded=True
             )
@@ -232,14 +226,14 @@ class ExplanationAppService:
             low_count = sum(1 for r in verified if r.status == ResultStatus.LOW)
             latest = self.repository.get_latest_report_explanation(user_id, rep.id)
             stale = (
-                self._is_report_explanation_stale(user_id, rep, latest)
+                is_report_explanation_stale(self.repository, latest)
                 if latest is not None
                 else False
             )
             items.append(
                 ReportExplanationListItem(
                     report_id=rep.id,
-                    report_label=label,
+                    report_label=f"Lab Report {idx}",
                     file_name=rep.file_name,
                     report_date=rep.report_date,
                     lab_name=rep.lab_name,
@@ -258,7 +252,7 @@ class ExplanationAppService:
     def get_report_analysis(
         self, user_id: str, report_id: int
     ) -> ReportAnalysisDetailData:
-        """Return complete report results (abnormal-first), latest explanation, and history."""
+        """Return complete report-level findings (abnormal-first), latest explanation, and history."""
         rep, label = self._get_owned_report_with_label(user_id, report_id)
         verified = self.repository.get_verified_results_for_report(
             user_id, report_id, include_excluded=True
@@ -287,13 +281,10 @@ class ExplanationAppService:
                 pts = self.repository.get_user_test_history(user_id, res.test_id)
                 prior = [p for p in pts if (p.report_date, p.report_id) < (rep.report_date, rep.id)]
                 if prior:
-                    prev_pt = prior[-1]
-                    prev_val = prev_pt.value
-                    prev_date = prev_pt.report_date
+                    prev_val = prior[-1].value
+                    prev_date = prior[-1].report_date
                 changes = self.repository.get_change_log(user_id, test_id=res.test_id)
-                matching_change = next(
-                    (c for c in changes if c.report_id == rep.id), None
-                )
+                matching_change = next((c for c in changes if c.report_id == rep.id), None)
                 if matching_change is not None:
                     trend_label = matching_change.label
 
@@ -320,9 +311,7 @@ class ExplanationAppService:
             else:
                 other_findings.append(finding)
 
-        history_views = [
-            self._to_report_explanation_view(user_id, rep, note) for note in history
-        ]
+        history_views = [self._to_report_explanation_view(note) for note in history]
         return ReportAnalysisDetailData(
             report_id=rep.id,
             report_label=label,
@@ -343,102 +332,54 @@ class ExplanationAppService:
         self, user_id: str, report_id: int
     ) -> ReportExplanationView:
         """Generate, validate via Phase 5, and persist one comprehensive report explanation."""
-        rep, label = self._get_owned_report_with_label(user_id, report_id)
-        if rep.is_excluded:
-            raise ValidationAppError(
-                "Cannot generate analysis for an excluded report. Include it first."
-            )
-
-        rebuild_user_memory(self.repository, user_id)
-        verified = self.repository.get_verified_results_for_report(user_id, report_id)
-        report_test_ids: list[str] = []
-        seen_tids: set[str] = set()
-        for res in verified:
-            if res.test_id is not None and res.test_id not in seen_tids:
-                seen_tids.add(res.test_id)
-                report_test_ids.append(res.test_id)
-
-        if not report_test_ids:
-            raise ValidationAppError(
-                "This report has no verified mapped laboratory tests to analyze."
-            )
-
         try:
-            context = build_explanation_context(
-                self.repository, user_id, test_ids=report_test_ids
+            outcome = run_report_explanation(
+                repository=self.repository,
+                user_id=user_id,
+                report_id=report_id,
+                settings=self.ai_settings,
+                rebuild_memory=True,
             )
-            pipeline_result = run_explanation_pipeline(context, settings=self.ai_settings)
+        except ReportNotFoundError as exc:
+            raise ResourceNotFoundError(f"Report #{report_id} not found.") from exc
+        except (ExcludedReportError, EmptyReportContextError) as exc:
+            raise ValidationAppError(str(exc)) from exc
         except Exception as exc:
             raise ProcessingError(
                 "Unable to generate report explanation at this time."
             ) from exc
 
-        summary_text = self._build_report_summary_text(
-            label=label,
-            report=rep,
-            verified_results=verified,
-            context=context,
-            pipeline_result=pipeline_result,
-        )
-        fingerprint = self._compute_report_fingerprint(report_id, context)
-        referenced_report_ids = sorted(
-            {
-                report_id,
-                *(obs.report_id for tc in context.tests for obs in tc.observations),
-            }
-        )
-        active_validation = (
-            pipeline_result.retry_validation or pipeline_result.initial_validation
-        )
-        validation_status = (
-            active_validation.status.value if active_validation is not None else "VALID"
-        )
-        warnings = [
-            {
-                "test_id": issue.test_id,
-                "severity": issue.severity.value,
-                "category": issue.category,
-                "message": issue.message,
-            }
-            for issue in (active_validation.issues if active_validation is not None else [])
-        ]
-        findings_payload = [
-            {"test_id": f.test_id, "narrative": f.narrative}
-            for f in pipeline_result.response.findings
-        ]
+        return self._to_report_explanation_view(outcome.stored_note)
 
-        try:
-            note_id = self.repository.save_report_explanation(
-                user_id,
-                ReportExplanationCreate(
-                    report_id=report_id,
-                    user_id=user_id,
-                    report_label=label,
-                    summary_text=summary_text,
-                    source=pipeline_result.source.value,
-                    retried=pipeline_result.retried,
-                    validation_status=validation_status,
-                    warnings=warnings,
-                    findings=findings_payload,
-                    report_ids=referenced_report_ids,
-                    context_fingerprint=fingerprint,
-                    model_name=self.ai_settings.model_name,
-                ),
+    def list_report_explanation_history(
+        self, user_id: str, report_id: int
+    ) -> list[ReportExplanationView]:
+        """Return all persisted report explanation versions for an owned report."""
+        self._get_owned_report_with_label(user_id, report_id)
+        history = self.repository.get_report_explanation_history(user_id, report_id)
+        return [self._to_report_explanation_view(note) for note in history]
+
+    def get_latest_report_explanation(
+        self, user_id: str, report_id: int
+    ) -> ReportExplanationView:
+        """Return the latest report explanation for an owned report or raise 404."""
+        self._get_owned_report_with_label(user_id, report_id)
+        latest = self.repository.get_latest_report_explanation(user_id, report_id)
+        if latest is None:
+            raise ResourceNotFoundError(
+                f"No explanation found for report #{report_id}."
             )
-        except Exception as exc:
-            raise ProcessingError("Unable to persist report explanation.") from exc
+        return self._to_report_explanation_view(latest)
 
-        stored = next(
-            (
-                item
-                for item in self.repository.get_report_explanation_history(user_id, report_id)
-                if item.id == note_id
-            ),
-            None,
-        )
-        if stored is None:
-            raise ProcessingError("Saved report explanation could not be retrieved.")
-        return self._to_report_explanation_view(user_id, rep, stored)
+    def get_report_explanation_by_id(
+        self, user_id: str, report_id: int, explanation_id: int
+    ) -> ReportExplanationView:
+        """Return one owned report explanation by id for report_id or raise 404."""
+        self._get_owned_report_with_label(user_id, report_id)
+        note = self.repository.get_report_explanation(user_id, explanation_id)
+        if note is None or note.report_id != report_id:
+            raise ResourceNotFoundError(f"Explanation #{explanation_id} not found.")
+        return self._to_report_explanation_view(note)
 
     def _get_owned_report_with_label(
         self, user_id: str, report_id: int
@@ -456,43 +397,8 @@ class ExplanationAppService:
         )
         return rep, label
 
-    def _compute_report_fingerprint(
-        self, report_id: int, context: ReportExplanationContext
-    ) -> str:
-        payload = {
-            "report_id": report_id,
-            "tests": [
-                {
-                    "test_id": tc.test_id,
-                    "fp": compute_test_context_fingerprint(tc),
-                }
-                for tc in context.tests
-            ],
-        }
-        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        return hashlib.sha256(encoded).hexdigest()
-
-    def _is_report_explanation_stale(
-        self,
-        user_id: str,
-        rep: StoredReport,
-        note: StoredReportExplanation,
-    ) -> bool:
-        if rep.is_excluded or not self.repository.are_report_ids_active(user_id, note.report_ids):
-            return True
-        verified = self.repository.get_verified_results_for_report(user_id, rep.id)
-        test_ids = list(
-            dict.fromkeys(r.test_id for r in verified if r.test_id is not None)
-        )
-        if not test_ids:
-            return True
-        fresh_ctx = build_explanation_context(self.repository, user_id, test_ids=test_ids)
-        return self._compute_report_fingerprint(rep.id, fresh_ctx) != note.context_fingerprint
-
     def _to_report_explanation_view(
         self,
-        user_id: str,
-        rep: StoredReport,
         note: StoredReportExplanation,
     ) -> ReportExplanationView:
         return ReportExplanationView(
@@ -506,104 +412,7 @@ class ExplanationAppService:
             warnings=list(note.warnings),
             findings=list(note.findings),
             report_ids=list(note.report_ids),
-            is_stale=self._is_report_explanation_stale(user_id, rep, note),
+            is_stale=is_report_explanation_stale(self.repository, note),
             created_at=note.created_at,
             disclaimer=MEDICAL_DISCLAIMER,
         )
-
-    def _build_report_summary_text(
-        self,
-        *,
-        label: str,
-        report: StoredReport,
-        verified_results: list[StoredResult],
-        context: ReportExplanationContext,
-        pipeline_result: ExplanationPipelineResult,
-    ) -> str:
-        narratives = {f.test_id: f.narrative for f in pipeline_result.response.findings}
-        highs = [r for r in verified_results if r.status == ResultStatus.HIGH]
-        lows = [r for r in verified_results if r.status == ResultStatus.LOW]
-        normals = [r for r in verified_results if r.status == ResultStatus.NORMAL]
-        others = [
-            r
-            for r in verified_results
-            if r.status not in {ResultStatus.HIGH, ResultStatus.LOW, ResultStatus.NORMAL}
-        ]
-
-        lines: list[str] = [
-            f"{label} – Comprehensive Analysis ({report.report_date.isoformat()})",
-            "",
-            "A. Overall Summary",
-            (
-                f"This report contains {len(verified_results)} verified test result(s): "
-                f"{len(highs)} HIGH, {len(lows)} LOW, {len(normals)} NORMAL, and "
-                f"{len(others)} other/unknown."
-            ),
-            "",
-            "B. Abnormal Findings",
-        ]
-        if not highs and not lows:
-            lines.append("No HIGH or LOW laboratory results were observed in this report.")
-        else:
-            for r in highs + lows:
-                name = r.canonical_name or r.original_name
-                ref = r.ref_original_text or "Not provided"
-                nar = narratives.get(r.test_id or "", "")
-                lines.append(
-                    f"- {name}: {r.value_text} {r.unit} (Reference: {ref}) — {r.status.value}. {nar}".strip()
-                )
-
-        lines.extend(["", "C. Normal Findings"])
-        if not normals:
-            lines.append("No NORMAL results were recorded in this report.")
-        else:
-            normal_names = ", ".join(r.canonical_name or r.original_name for r in normals)
-            lines.append(
-                f"{len(normals)} measurement(s) were within their printed reference ranges: {normal_names}."
-            )
-
-        lines.extend(["", "D. Historical Comparison"])
-        comparisons: list[str] = []
-        for tc in context.tests:
-            if tc.transitions:
-                obs_dates = {o.report_id: o.report_date.isoformat() for o in tc.observations}
-                tr = tc.transitions[-1]
-                prev_dt = obs_dates.get(tr.previous_report_id, f"report #{tr.previous_report_id}")
-                curr_dt = obs_dates.get(tr.report_id, f"report #{tr.report_id}")
-                comparisons.append(
-                    f"- {tc.display_name}: previous {tr.previous_value_canonical} ({prev_dt}) -> "
-                    f"latest {tr.current_value_canonical} ({curr_dt}), "
-                    f"transition={tr.label}, range_differs={tr.range_differs}."
-                )
-        if comparisons:
-            lines.extend(comparisons)
-        else:
-            lines.append(
-                "No prior comparable historical measurements were available for tests in this report."
-            )
-
-        lines.extend(["", "E. Important Observations & Missing/Uncertain Data"])
-        if others:
-            other_names = ", ".join(r.canonical_name or r.original_name for r in others)
-            lines.append(
-                f"Measurements with UNKNOWN or unclassified status (not assumed normal): {other_names}."
-            )
-        else:
-            lines.append(
-                "All verified measurements in this report had interpretable reference ranges."
-            )
-
-        lines.extend(
-            [
-                "",
-                "F. Conclusion",
-                (
-                    f"Summary generated from verified report values ({pipeline_result.source.value}). "
-                    "Review abnormal or changing values with a qualified healthcare professional."
-                ),
-                "",
-                "G. Medical Disclaimer",
-                MEDICAL_DISCLAIMER,
-            ]
-        )
-        return "\n".join(lines)

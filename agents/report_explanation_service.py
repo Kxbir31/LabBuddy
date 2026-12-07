@@ -24,7 +24,6 @@ from database.models import (
     ReportExplanationCreate,
     StoredReport,
     StoredReportExplanation,
-    StoredResult,
 )
 from database.repository import ReportRepository
 from memory.memory_service import rebuild_user_memory

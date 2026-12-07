@@ -5,6 +5,7 @@ import datetime
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
 
 from api.schemas.common import ApiResponse
+from api.schemas.explanations import ReportExplanationView
 from api.schemas.reports import (
     ReportDetailData,
     ReportExcludeRequest,
@@ -12,8 +13,13 @@ from api.schemas.reports import (
     ReportSummaryItem,
     ReportUploadData,
 )
-from app.dependencies import get_current_user, get_report_app_service
+from app.dependencies import (
+    get_current_user,
+    get_explanation_app_service,
+    get_report_app_service,
+)
 from database.models import StoredUser
+from services.application.explanation_app_service import ExplanationAppService
 from services.application.report_service import ReportAppService
 
 router = APIRouter(prefix="/api/v1/reports", tags=["reports"])
@@ -106,3 +112,77 @@ def delete_report(
         data={"deleted": True},
         message="Report deleted successfully.",
     )
+
+
+@router.post(
+    "/{report_id}/explanations/generate",
+    response_model=ApiResponse[ReportExplanationView],
+)
+def generate_report_explanation_route(
+    report_id: int,
+    current_user: StoredUser = Depends(get_current_user),
+    service: ExplanationAppService = Depends(get_explanation_app_service),
+) -> ApiResponse[ReportExplanationView]:
+    """Generate, validate, and persist a comprehensive report-level explanation."""
+    data = service.generate_report_explanation(
+        user_id=current_user.id,
+        report_id=report_id,
+    )
+    return ApiResponse[ReportExplanationView](
+        success=True,
+        data=data,
+        message="Report analysis generated successfully.",
+    )
+
+
+@router.get(
+    "/{report_id}/explanations",
+    response_model=ApiResponse[list[ReportExplanationView]],
+)
+def list_report_explanation_history_route(
+    report_id: int,
+    current_user: StoredUser = Depends(get_current_user),
+    service: ExplanationAppService = Depends(get_explanation_app_service),
+) -> ApiResponse[list[ReportExplanationView]]:
+    """Return all report-level explanation versions for an owned report."""
+    data = service.list_report_explanation_history(
+        user_id=current_user.id,
+        report_id=report_id,
+    )
+    return ApiResponse[list[ReportExplanationView]](success=True, data=data)
+
+
+@router.get(
+    "/{report_id}/explanations/latest",
+    response_model=ApiResponse[ReportExplanationView],
+)
+def get_latest_report_explanation_route(
+    report_id: int,
+    current_user: StoredUser = Depends(get_current_user),
+    service: ExplanationAppService = Depends(get_explanation_app_service),
+) -> ApiResponse[ReportExplanationView]:
+    """Return the latest report-level explanation for an owned report."""
+    data = service.get_latest_report_explanation(
+        user_id=current_user.id,
+        report_id=report_id,
+    )
+    return ApiResponse[ReportExplanationView](success=True, data=data)
+
+
+@router.get(
+    "/{report_id}/explanations/{explanation_id}",
+    response_model=ApiResponse[ReportExplanationView],
+)
+def get_report_explanation_by_id_route(
+    report_id: int,
+    explanation_id: int,
+    current_user: StoredUser = Depends(get_current_user),
+    service: ExplanationAppService = Depends(get_explanation_app_service),
+) -> ApiResponse[ReportExplanationView]:
+    """Return a single report-level explanation by id for an owned report."""
+    data = service.get_report_explanation_by_id(
+        user_id=current_user.id,
+        report_id=report_id,
+        explanation_id=explanation_id,
+    )
+    return ApiResponse[ReportExplanationView](success=True, data=data)
