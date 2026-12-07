@@ -1,0 +1,206 @@
+export type ResultStatus = "HIGH" | "LOW" | "NORMAL" | "UNKNOWN";
+
+export interface ApiEnvelope<T> {
+  success: boolean;
+  data: T | null;
+  message?: string | null;
+  error?: { code?: string; detail?: string } | null;
+}
+
+export interface UserPublic {
+  id: string;
+  email: string;
+  full_name: string;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface AuthTokenData {
+  access_token: string;
+  expires_at: string;
+  user: UserPublic;
+}
+
+export interface HealthData {
+  status: string;
+  database: string;
+  environment: string;
+  app_name: string;
+  version: string;
+  ai_configured: boolean;
+}
+
+export interface DashboardResultItem {
+  test_id: string | null;
+  test_name: string;
+  value_text: string;
+  unit: string;
+  ref_original_text: string | null;
+  status: ResultStatus;
+  report_date: string;
+}
+
+export interface TrendSummaryItem {
+  test_id: string;
+  test_name: string;
+  times_seen: number;
+  current_status: ResultStatus;
+  watch_state: string;
+  has_stale_explanation: boolean;
+}
+
+export interface DashboardData {
+  total_reports: number;
+  latest_report_date: string | null;
+  tracked_tests_count: number;
+  explanations_total: number;
+  explanations_stale: number;
+  high_results: DashboardResultItem[];
+  low_results: DashboardResultItem[];
+  other_results: DashboardResultItem[];
+  normal_results: DashboardResultItem[];
+  available_trends: TrendSummaryItem[];
+}
+
+export interface ReportSummaryItem {
+  id: number;
+  file_name: string;
+  report_date: string;
+  lab_name: string | null;
+  result_count: number;
+  abnormal_count: number;
+  is_excluded: boolean;
+}
+
+export interface ReportListData {
+  items: ReportSummaryItem[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface ReportUploadData {
+  report: ReportSummaryItem;
+  extracted_count: number;
+  unparsed_count: number;
+}
+
+export interface ReportFindingItem {
+  test_id: string | null;
+  test_name: string;
+  value: number | null;
+  value_text: string;
+  unit: string;
+  ref_original_text: string;
+  status: ResultStatus;
+  is_lab_critical: boolean;
+  narrative?: string | null;
+  previous_value?: number | null;
+  previous_date?: string | null;
+  trend_label?: string | null;
+}
+
+export interface ReportDetailData {
+  report: ReportSummaryItem;
+  results: ReportFindingItem[];
+  unparsed_rows?: unknown[];
+}
+
+export interface ReportExplanationListItem {
+  report_id: number;
+  report_label: string;
+  file_name: string;
+  report_date: string;
+  lab_name: string | null;
+  is_excluded: boolean;
+  result_count: number;
+  abnormal_count: number;
+  high_count: number;
+  low_count: number;
+  has_explanation: boolean;
+  latest_source: string | null;
+  latest_is_stale: boolean;
+}
+
+export interface ReportExplanationView {
+  id: number;
+  report_id: number;
+  report_label: string;
+  summary_text: string;
+  source: string;
+  retried: boolean;
+  validation_status: string;
+  warnings: Array<{ test_id?: string; severity?: string; category?: string; message: string }>;
+  patient_limitations: string[];
+  findings: Array<{ test_id: string; narrative: string }>;
+  report_ids: number[];
+  is_stale: boolean;
+  created_at: string;
+  disclaimer: string;
+}
+
+export interface ReportAnalysisDetailData {
+  report_id: number;
+  report_label: string;
+  file_name: string;
+  report_date: string;
+  lab_name: string | null;
+  is_excluded: boolean;
+  high_findings: ReportFindingItem[];
+  low_findings: ReportFindingItem[];
+  other_findings: ReportFindingItem[];
+  normal_findings: ReportFindingItem[];
+  latest_explanation: ReportExplanationView | null;
+  explanation_history: ReportExplanationView[];
+  disclaimer: string;
+}
+
+export interface TrackedTestSummary {
+  test_id: string;
+  test_name: string;
+  canonical_unit: string | null;
+  times_seen: number;
+  latest_status: ResultStatus;
+}
+
+export interface TestMeasurementPoint {
+  report_id: number;
+  report_date: string;
+  value_canonical: number | null;
+  value_text: string;
+  unit_canonical: string | null;
+  unit: string;
+  ref_original_text: string | null;
+  ref_low_canonical: number | null;
+  ref_high_canonical: number | null;
+  status: ResultStatus;
+}
+
+export interface TestComparisonItem {
+  previous_date: string;
+  current_date: string;
+  previous_value: number | null;
+  current_value: number | null;
+  unit: string | null;
+  absolute_change: number | null;
+  percent_change: number | null;
+  transition_label: string;
+  range_differs: boolean;
+  comparable: boolean;
+}
+
+export interface TestAnalyticsData {
+  test_id: string;
+  test_name: string;
+  canonical_unit: string | null;
+  measurements: TestMeasurementPoint[];
+  comparisons: TestComparisonItem[];
+  unit_mismatch_detected: boolean;
+  profile_summary: string | null;
+}
+
+export interface UserDataResetData {
+  reset_completed: boolean;
+  account_retained: boolean;
+  other_sessions_revoked: boolean;
+}
