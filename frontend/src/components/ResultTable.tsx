@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { ChevronDown } from "lucide-react";
-import type { ReportFindingItem } from "../types/api";
+import type { LabResultViewerItem } from "../types/api";
 import { StatusChip } from "./StatusChip";
 
 interface ResultTableProps {
-  results: ReportFindingItem[];
+  results: LabResultViewerItem[];
   sortAbnormalFirst?: boolean;
 }
 
@@ -15,7 +15,7 @@ const statusWeight: Record<string, number> = {
   NORMAL: 3,
 };
 
-function ResultRow({ item }: { item: ReportFindingItem }) {
+function ResultRow({ item }: { item: LabResultViewerItem }) {
   const [expanded, setExpanded] = useState(false);
 
   return (
@@ -41,7 +41,7 @@ function ResultRow({ item }: { item: ReportFindingItem }) {
               }`}
               aria-hidden="true"
             />
-            <span>{item.test_name}</span>
+            <span>{item.display_name}</span>
           </div>
         </td>
         <td className="py-3 px-3 text-sm text-right font-semibold tabular-nums text-[var(--text-primary)]">
@@ -65,17 +65,20 @@ function ResultRow({ item }: { item: ReportFindingItem }) {
                 <strong className="text-[var(--text-primary)]">Canonical ID:</strong>{" "}
                 {item.test_id || "Unmapped"}
               </span>
-              {item.previous_value != null && item.previous_date ? (
+              <span>
+                <strong className="text-[var(--text-primary)]">Original Label:</strong>{" "}
+                {item.original_name}
+              </span>
+              {item.has_history ? (
                 <span>
-                  <strong className="text-[var(--text-primary)]">Prior Observation:</strong>{" "}
-                  <span className="tabular-nums">{item.previous_value}</span> {item.unit} on{" "}
-                  {item.previous_date}
+                  <strong className="text-[var(--text-primary)]">Observations:</strong>{" "}
+                  <span className="tabular-nums">{item.history_count}</span>
                 </span>
               ) : null}
-              {item.trend_label ? (
+              {item.derived_watch_state ? (
                 <span>
-                  <strong className="text-[var(--text-primary)]">Trend:</strong>{" "}
-                  {item.trend_label.replace(/_/g, " ")}
+                  <strong className="text-[var(--text-primary)]">Watch State:</strong>{" "}
+                  {item.derived_watch_state.replace(/_/g, " ")}
                 </span>
               ) : null}
               {item.is_lab_critical ? (
@@ -84,11 +87,6 @@ function ResultRow({ item }: { item: ReportFindingItem }) {
                 </span>
               ) : null}
             </div>
-            {item.narrative ? (
-              <p className="mt-2 mb-0 text-[var(--text-primary)] leading-relaxed">
-                {item.narrative}
-              </p>
-            ) : null}
           </td>
         </tr>
       ) : null}
@@ -117,7 +115,7 @@ export function ResultTable({ results, sortAbnormalFirst = true }: ResultTablePr
         </thead>
         <tbody>
           {ordered.map((item, idx) => (
-            <ResultRow key={`${item.test_id || item.test_name}-${idx}`} item={item} />
+            <ResultRow key={`${item.id}-${idx}`} item={item} />
           ))}
         </tbody>
       </table>

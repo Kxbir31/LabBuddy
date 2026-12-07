@@ -252,7 +252,7 @@ export function DashboardPage({
                               </div>
                             </div>
                             <span className="text-xs font-medium text-[var(--text-secondary)] tabular-nums">
-                              {rep.result_count} tests
+                              {rep.verified_test_count} tests
                             </span>
                           </div>
                           <div className="flex flex-wrap gap-2">

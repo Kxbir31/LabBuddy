@@ -120,7 +120,7 @@ export function HistoryTrendsPage({
                 >
                   {tests.map((t) => (
                     <option key={t.test_id} value={t.test_id}>
-                      {t.test_name} ({t.times_seen} obs · {t.latest_status})
+                      {t.test_name} ({t.observation_count} obs · {t.latest_status})
                     </option>
                   ))}
                 </select>
@@ -167,7 +167,9 @@ export function HistoryTrendsPage({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="text-xl font-display font-medium m-0">
                     {analytics.test_name}
-                    {analytics.canonical_unit ? ` (${analytics.canonical_unit})` : ""}
+                    {analytics.canonical_units_seen[0]
+                      ? ` (${analytics.canonical_units_seen[0]})`
+                      : ""}
                   </h2>
                   <span className="text-xs text-[var(--text-secondary)] tabular-nums">
                     {analytics.measurements.length} observation(s)
@@ -176,14 +178,16 @@ export function HistoryTrendsPage({
 
                 <TrendChart
                   testName={analytics.test_name}
-                  unit={analytics.canonical_unit}
+                  unit={analytics.canonical_units_seen[0] ?? null}
                   points={analytics.measurements}
-                  unitMismatch={analytics.unit_mismatch_detected}
+                  unitMismatch={analytics.unit_mismatch}
                 />
 
-                {analytics.profile_summary ? (
+                {analytics.derived_profile ? (
                   <p className="text-xs text-[var(--text-secondary)] m-0 pt-2 border-t border-[var(--border-subtle)]">
-                    {analytics.profile_summary}
+                    Seen {analytics.derived_profile.times_seen} time(s),{" "}
+                    {analytics.derived_profile.times_abnormal} abnormal · Watch state:{" "}
+                    {analytics.derived_profile.watch_state.replace(/_/g, " ")}
                   </p>
                 ) : null}
               </Card>
@@ -191,9 +195,9 @@ export function HistoryTrendsPage({
               {/* Comparisons Table */}
               <Card padding="md" className="space-y-3">
                 <h3 className="text-lg font-display font-medium m-0">
-                  Report-to-Report Changes
+                  Latest vs. Previous Comparison
                 </h3>
-                {analytics.comparisons.length === 0 ? (
+                {!analytics.comparison && analytics.transitions.length === 0 ? (
                   <p className="text-sm text-[var(--text-secondary)] m-0">
                     At least two comparable observations are needed to compute longitudinal changes.
                   </p>
@@ -207,40 +211,43 @@ export function HistoryTrendsPage({
                           <th className="py-2 px-3 text-right">Current</th>
                           <th className="py-2 px-3 text-right">Absolute Change</th>
                           <th className="py-2 px-3 text-right">% Change</th>
-                          <th className="py-2 pl-3">Transition</th>
+                          <th className="py-2 pl-3">Status</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {analytics.comparisons.map((c, idx) => (
-                          <tr
-                            key={idx}
-                            className="border-b border-[var(--border-subtle)] last:border-b-0"
-                          >
+                        {analytics.comparison ? (
+                          <tr className="border-b border-[var(--border-subtle)] last:border-b-0">
                             <td className="py-2.5 pr-3 text-xs text-[var(--text-secondary)] tabular-nums">
-                              {c.previous_date} → {c.current_date}
+                              {analytics.comparison.previous_date} →{" "}
+                              {analytics.comparison.latest_date} (
+                              {analytics.comparison.days_between}d)
                             </td>
                             <td className="py-2.5 px-3 text-right tabular-nums">
-                              {c.previous_value ?? "—"} {c.unit || ""}
+                              {analytics.comparison.previous_value ?? "—"}{" "}
+                              {analytics.comparison.unit || ""}
                             </td>
                             <td className="py-2.5 px-3 text-right tabular-nums font-semibold">
-                              {c.current_value ?? "—"} {c.unit || ""}
+                              {analytics.comparison.latest_value ?? "—"}{" "}
+                              {analytics.comparison.unit || ""}
                             </td>
                             <td className="py-2.5 px-3 text-right tabular-nums">
-                              {c.absolute_change != null
-                                ? `${c.absolute_change > 0 ? "+" : ""}${c.absolute_change}`
+                              {analytics.comparison.absolute_difference != null
+                                ? `${analytics.comparison.absolute_difference > 0 ? "+" : ""}${analytics.comparison.absolute_difference}`
                                 : "—"}
                             </td>
                             <td className="py-2.5 px-3 text-right tabular-nums">
-                              {c.percent_change != null
-                                ? `${c.percent_change > 0 ? "+" : ""}${c.percent_change}%`
+                              {analytics.comparison.percent_difference != null
+                                ? `${analytics.comparison.percent_difference > 0 ? "+" : ""}${analytics.comparison.percent_difference}%`
                                 : "—"}
                             </td>
                             <td className="py-2.5 pl-3 text-xs">
-                              {c.transition_label.replace(/_/g, " ")}
-                              {c.range_differs ? " (reference range differed)" : ""}
+                              {analytics.comparison.comparable
+                                ? "Comparable"
+                                : analytics.comparison.incomparable_reason ||
+                                  "Not comparable"}
                             </td>
                           </tr>
-                        ))}
+                        ) : null}
                       </tbody>
                     </table>
                   </div>

@@ -81,29 +81,36 @@ export interface ReportListData {
 
 export interface ReportUploadData {
   report: ReportSummaryItem;
+  processing_status: string;
   extracted_count: number;
-  unparsed_count: number;
+  unparsed_row_count: number;
 }
 
-export interface ReportFindingItem {
+export interface LabResultViewerItem {
+  id: number;
+  report_id: number;
+  report_date: string;
+  original_name: string;
   test_id: string | null;
-  test_name: string;
+  display_name: string;
   value: number | null;
   value_text: string;
   unit: string;
+  unit_normalized: string | null;
+  value_canonical: number | null;
   ref_original_text: string;
   status: ResultStatus;
+  lab_flag: string;
   is_lab_critical: boolean;
-  narrative?: string | null;
-  previous_value?: number | null;
-  previous_date?: string | null;
-  trend_label?: string | null;
+  has_history: boolean;
+  history_count: number;
+  derived_watch_state: string | null;
+  derived_streak_length: number | null;
 }
 
 export interface ReportDetailData {
   report: ReportSummaryItem;
-  results: ReportFindingItem[];
-  unparsed_rows?: unknown[];
+  extracted_results: LabResultViewerItem[];
 }
 
 export interface ReportExplanationListItem {
@@ -113,7 +120,7 @@ export interface ReportExplanationListItem {
   report_date: string;
   lab_name: string | null;
   is_excluded: boolean;
-  result_count: number;
+  verified_test_count: number;
   abnormal_count: number;
   high_count: number;
   low_count: number;
@@ -139,6 +146,21 @@ export interface ReportExplanationView {
   disclaimer: string;
 }
 
+export interface ReportFindingItem {
+  test_id: string | null;
+  test_name: string;
+  value: number | null;
+  value_text: string;
+  unit: string;
+  ref_original_text: string;
+  status: ResultStatus;
+  is_lab_critical: boolean;
+  narrative?: string | null;
+  previous_value?: number | null;
+  previous_date?: string | null;
+  trend_label?: string | null;
+}
+
 export interface ReportAnalysisDetailData {
   report_id: number;
   report_label: string;
@@ -158,45 +180,72 @@ export interface ReportAnalysisDetailData {
 export interface TrackedTestSummary {
   test_id: string;
   test_name: string;
-  canonical_unit: string | null;
-  times_seen: number;
+  observation_count: number;
+  latest_date: string;
   latest_status: ResultStatus;
+  has_history: boolean;
+  unit_consistent: boolean;
 }
 
 export interface TestMeasurementPoint {
   report_id: number;
   report_date: string;
+  lab_name: string | null;
+  value: number | null;
   value_canonical: number | null;
-  value_text: string;
-  unit_canonical: string | null;
   unit: string;
-  ref_original_text: string | null;
+  unit_normalized: string | null;
+  ref_original_text: string;
   ref_low_canonical: number | null;
   ref_high_canonical: number | null;
   status: ResultStatus;
 }
 
-export interface TestComparisonItem {
+export interface LatestVsPreviousComparison {
+  latest_date: string;
   previous_date: string;
-  current_date: string;
-  previous_value: number | null;
-  current_value: number | null;
+  days_between: number;
   unit: string | null;
+  latest_value: number | null;
+  previous_value: number | null;
+  absolute_difference: number | null;
+  percent_difference: number | null;
+  comparable: boolean;
+  incomparable_reason: string | null;
+}
+
+export interface TransitionSummaryItem {
+  report_id: number;
+  previous_report_id: number;
+  label: string;
+  previous_status: ResultStatus;
+  current_status: ResultStatus;
   absolute_change: number | null;
   percent_change: number | null;
-  transition_label: string;
   range_differs: boolean;
-  comparable: boolean;
+}
+
+export interface DerivedProfileSummary {
+  times_seen: number;
+  times_abnormal: number;
+  baseline_value_canonical: number | null;
+  current_status: ResultStatus;
+  streak_length: number;
+  watch_state: string;
 }
 
 export interface TestAnalyticsData {
   test_id: string;
   test_name: string;
-  canonical_unit: string | null;
   measurements: TestMeasurementPoint[];
-  comparisons: TestComparisonItem[];
-  unit_mismatch_detected: boolean;
-  profile_summary: string | null;
+  comparison: LatestVsPreviousComparison | null;
+  unit_mismatch: boolean;
+  canonical_units_seen: string[];
+  missing_history: boolean;
+  irregular_intervals: boolean;
+  derived_profile: DerivedProfileSummary | null;
+  transitions: TransitionSummaryItem[];
+  disclaimer: string;
 }
 
 export interface UserDataResetData {

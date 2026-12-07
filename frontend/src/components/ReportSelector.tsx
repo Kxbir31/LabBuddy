@@ -23,7 +23,7 @@ export function ReportSelector({
       >
         {reports.map((r) => (
           <option key={r.report_id} value={r.report_id}>
-            {r.report_label} — {r.report_date} ({r.result_count} tests
+            {r.report_label} — {r.report_date} ({r.verified_test_count} tests
             {r.abnormal_count > 0 ? `, ${r.abnormal_count} abnormal` : ""})
           </option>
         ))}

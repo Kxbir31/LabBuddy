@@ -232,7 +232,7 @@ export function ReportsPage({
                   <p className="text-xs text-[var(--text-secondary)] mt-1 mb-0">
                     Report Date: {detail.report.report_date} ·{" "}
                     {detail.report.is_excluded ? "Excluded from longitudinal tracking" : "Active in tracking"} ·{" "}
-                    <span className="tabular-nums">{detail.results.length}</span> verified test(s) ·{" "}
+                    <span className="tabular-nums">{detail.extracted_results.length}</span> verified test(s) ·{" "}
                     <span className="tabular-nums">{detail.report.abnormal_count}</span> abnormal
                   </p>
                 </div>
@@ -244,12 +244,12 @@ export function ReportsPage({
                 ) : null}
               </div>
 
-              {detail.results.length === 0 ? (
+              {detail.extracted_results.length === 0 ? (
                 <p className="text-sm text-[var(--text-secondary)] m-0">
                   No verified laboratory measurements were extracted from this report.
                 </p>
               ) : (
-                <ResultTable results={detail.results} sortAbnormalFirst />
+                <ResultTable results={detail.extracted_results} sortAbnormalFirst />
               )}
             </Card>
           ) : null}

@@ -45,7 +45,7 @@ export function TrendChart({
   const chartData = numericPoints.map((p) => ({
     date: p.report_date,
     value: p.value_canonical as number,
-    unit: p.unit_canonical || p.unit,
+    unit: p.unit_normalized || p.unit,
     status: p.status,
     ref: p.ref_original_text || "Not provided",
   }));

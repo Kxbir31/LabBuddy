@@ -83,7 +83,7 @@ export function parseReportSummarySections(summaryText: string): ParsedSummarySe
 
   for (const rawLine of buckets.B) {
     const trimmed = rawLine.trim();
-    if (rawLine.startsWith("- ")) {
+    if (rawLine.startsWith("- ") && (activeBlock === null || rawLine.includes("Reference:"))) {
       if (activeBlock) abnormalBlocks.push(activeBlock);
       const body = rawLine.slice(2).trim();
       const colonIdx = body.indexOf(":");
@@ -121,6 +121,10 @@ export function parseReportSummarySections(summaryText: string): ParsedSummarySe
           .split("|")
           .map((s) => s.trim())
           .filter(Boolean);
+      } else if (rawLine.startsWith("- ")) {
+        activeBlock.narrative = activeBlock.narrative
+          ? `${activeBlock.narrative} ${trimmed.slice(2).trim()}`
+          : trimmed.slice(2).trim();
       }
     }
   }
