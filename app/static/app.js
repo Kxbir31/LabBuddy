@@ -243,20 +243,28 @@ async function renderReports(el) {
   });
   el.querySelectorAll(".excl-rep-btn").forEach((btn) => {
     btn.onclick = async () => {
-      await apiFetch(`/api/v1/reports/${btn.dataset.id}/exclude`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ excluded: btn.dataset.excl === "true" }),
-      });
-      await renderReports(el);
+      try {
+        await apiFetch(`/api/v1/reports/${btn.dataset.id}/exclude`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ excluded: btn.dataset.excl === "true" }),
+        });
+        await renderReports(el);
+      } catch (err) {
+        showBanner(err.message, "error");
+      }
     };
   });
   el.querySelectorAll(".del-rep-btn").forEach((btn) => {
     btn.onclick = async () => {
       if (!confirm("Delete this report and its derived records?")) return;
-      await apiFetch(`/api/v1/reports/${btn.dataset.id}`, { method: "DELETE" });
-      if (state.selectedReportId === Number(btn.dataset.id)) state.selectedReportId = null;
-      await renderReports(el);
+      try {
+        await apiFetch(`/api/v1/reports/${btn.dataset.id}`, { method: "DELETE" });
+        if (state.selectedReportId === Number(btn.dataset.id)) state.selectedReportId = null;
+        await renderReports(el);
+      } catch (err) {
+        showBanner(err.message, "error");
+      }
     };
   });
 }
