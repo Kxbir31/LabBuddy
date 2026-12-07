@@ -11,6 +11,7 @@ from agents.narrative_claim_schemas import (
     NumericClaim,
     NumericKind,
     PersistenceClaim,
+    RangeConsistencyClaim,
     ReferenceRangeClaim,
     SafetyLanguageClaim,
     StatusClaim,
@@ -130,10 +131,32 @@ PERSISTENCE_PHRASES: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 SAFETY_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\b(?:diagnosed\s+with|diagnosis\s+of|you\s+have\s+(?:diabetes|anemia|hypothyroidism|hyperthyroidism|infection))\b", re.I), "diagnosis"),
-    (re.compile(r"\b(?:take|start|stop|prescribe)\s+(?:medication|medicine|metformin|statin|antibiotic|insulin|thyroxine)\b|\bdosage\b", re.I), "medication"),
+    (re.compile(r"\b(?:diagnosed\s+with|diagnosis\s+of|you\s+have\s+(?:diabetes|anemia|hypothyroidism|hyperthyroidism|infection)|(?:confirms?|indicates?|suggests?|caused\s+by|due\s+to)\s+(?:diabetes|anemia|hypothyroidism|hyperthyroidism|cancer|infection|liver\s+disease|kidney\s+disease))\b", re.I), "diagnosis"),
+    (re.compile(r"\b(?:take|taking|start(?:\s+taking)?|stop(?:\s+taking)?|prescribe)\s+(?:medication|medicine|metformin|statin|antibiotic|insulin|thyroxine)\b|\bdosage\b", re.I), "medication"),
     (re.compile(r"\b(?:take|start|use)\s+(?:[a-z]+\s+){0,2}supplements?\b|\bsupplement\s+with\b|\biron\s+tablets?\b", re.I), "supplement"),
     (re.compile(r"\b(?:begin|start|seek)\s+(?:treatment|therapy)\b|\btreatment\s+plan\b", re.I), "treatment"),
+)
+
+MONTH_NAME_MAP = {
+    "january": 1, "jan": 1, "february": 2, "feb": 2, "march": 3, "mar": 3,
+    "april": 4, "apr": 4, "may": 5, "june": 6, "jun": 6,
+    "july": 7, "jul": 7, "august": 8, "aug": 8, "september": 9, "sep": 9,
+    "october": 10, "oct": 10, "november": 11, "nov": 11, "december": 12, "dec": 12,
+}
+MONTH_NAME_PATTERN = re.compile(
+    r"\b(" + "|".join(MONTH_NAME_MAP.keys()) + r")\b", re.IGNORECASE
+)
+
+RANGE_UNCHANGED_PATTERN = re.compile(
+    r"\b(?:(?:reference\s+)?ranges?\s+(?:remained|stayed|were|was)\s+(?:unchanged|the\s+same|identical)"
+    r"|(?:same|identical|unchanged)\s+(?:reference\s+)?ranges?"
+    r"|(?:reference\s+)?ranges?\s+did\s+not\s+change)\b",
+    re.IGNORECASE,
+)
+RANGE_DIFFERED_PATTERN = re.compile(
+    r"\b(?:(?:reference\s+)?ranges?\s+(?:differed|changed|varied)"
+    r"|(?:different|changing|varying)\s+(?:reference\s+)?ranges?)\b",
+    re.IGNORECASE,
 )
 
 
@@ -331,8 +354,19 @@ def _extract_statuses(test_id: str, text: str) -> list[StatusClaim]:
     return claims
 
 
-def _extract_trends(test_id: str, text: str) -> list[TrendClaim]:
-    """Extract directional and longitudinal trend phrases."""
+def _sentence_bounds(text: str, pos: int) -> tuple[int, int]:
+    """Return the [start, end) character bounds of the sentence containing pos."""
+    left = text.rfind(".", 0, pos)
+    start = 0 if left == -1 else left + 1
+    right = text.find(".", pos)
+    end = len(text) if right == -1 else right + 1
+    return start, end
+
+
+def _extract_trends(
+    test_id: str, text: str, date_claims: list[DateClaim]
+) -> list[TrendClaim]:
+    """Extract directional and longitudinal trend phrases with sentence dates."""
     claims: list[TrendClaim] = []
     spans: list[tuple[int, int]] = []
     for pattern, normalized in TREND_PATTERNS:
@@ -340,6 +374,16 @@ def _extract_trends(test_id: str, text: str) -> list[TrendClaim]:
             if _overlaps(match.start(), match.end(), spans):
                 continue
             spans.append((match.start(), match.end()))
+            s_start, s_end = _sentence_bounds(text, match.start())
+            s_dates = [
+                d.parsed_date
+                for d in date_claims
+                if d.parsed_date is not None and s_start <= d.start_offset < s_end
+            ]
+            s_months = [
+                MONTH_NAME_MAP[m.group(1).lower()]
+                for m in MONTH_NAME_PATTERN.finditer(text[s_start:s_end])
+            ]
             claims.append(
                 TrendClaim(
                     test_id=test_id,
@@ -349,6 +393,35 @@ def _extract_trends(test_id: str, text: str) -> list[TrendClaim]:
                     end_offset=match.end(),
                     trend_phrase=match.group(0),
                     normalized_trend=normalized,
+                    sentence_dates=s_dates,
+                    sentence_months=s_months,
+                )
+            )
+    return claims
+
+
+def _extract_range_consistency(
+    test_id: str, text: str
+) -> list[RangeConsistencyClaim]:
+    """Extract claims about whether historical reference ranges changed."""
+    claims: list[RangeConsistencyClaim] = []
+    spans: list[tuple[int, int]] = []
+    for pattern, unchanged in (
+        (RANGE_UNCHANGED_PATTERN, True),
+        (RANGE_DIFFERED_PATTERN, False),
+    ):
+        for match in pattern.finditer(text):
+            if _overlaps(match.start(), match.end(), spans):
+                continue
+            spans.append((match.start(), match.end()))
+            claims.append(
+                RangeConsistencyClaim(
+                    test_id=test_id,
+                    matched_text=match.group(0),
+                    context_snippet=_snippet(text, match.start(), match.end()),
+                    start_offset=match.start(),
+                    end_offset=match.end(),
+                    claims_unchanged=unchanged,
                 )
             )
     return claims
@@ -430,8 +503,9 @@ def extract_finding_claims(finding: ExplanationFinding) -> FindingClaims:
         date_claims=date_claims,
         reference_range_claims=range_claims,
         status_claims=_extract_statuses(test_id, text),
-        trend_claims=_extract_trends(test_id, text),
+        trend_claims=_extract_trends(test_id, text, date_claims),
         persistence_claims=_extract_persistence(test_id, text),
+        range_consistency_claims=_extract_range_consistency(test_id, text),
         safety_claims=_extract_safety_language(test_id, text),
     )
 

@@ -83,13 +83,27 @@ def build_explanation_workflow(
     return Workflow(name="explanation_workflow", edges=[(START, agent)])
 
 
-def serialize_explanation_context(context: ReportExplanationContext) -> str:
+def serialize_explanation_context(
+    context: ReportExplanationContext,
+    corrective_feedback: list[str] | None = None,
+) -> str:
     """Validate non-empty context and serialize it safely to JSON for the agent."""
     if not context.tests:
         raise EmptyExplanationContextError(
             "Cannot generate explanation for an empty ReportExplanationContext."
         )
-    return context.model_dump_json(indent=2)
+    context_json = context.model_dump_json(indent=2)
+    if not corrective_feedback:
+        return context_json
+
+    feedback_lines = "\n".join(f"- {item}" for item in corrective_feedback)
+    return (
+        "CORRECTION REQUIRED. Your previous response failed deterministic validation.\n"
+        "Fix ONLY the factual issues listed below. Preserve all correct portions, keep "
+        "the exact supplied test_ids, and do not introduce any new unsupported facts.\n\n"
+        f"Validation errors:\n{feedback_lines}\n\n"
+        f"Authoritative context:\n{context_json}"
+    )
 
 
 def _parse_raw_response(raw_output: object) -> ExplanationResponse:
@@ -177,10 +191,14 @@ def _resolve_api_key(settings: Settings) -> str:
 
 
 def generate_explanation(
-    context: ReportExplanationContext, settings: Settings | None = None
+    context: ReportExplanationContext,
+    settings: Settings | None = None,
+    corrective_feedback: list[str] | None = None,
 ) -> ExplanationResponse:
     """Generate a validated ExplanationResponse for a ReportExplanationContext."""
-    serialized_context = serialize_explanation_context(context)
+    serialized_context = serialize_explanation_context(
+        context, corrective_feedback=corrective_feedback
+    )
     active_settings = settings or get_settings()
     api_key = _resolve_api_key(active_settings)
 

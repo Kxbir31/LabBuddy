@@ -20,6 +20,7 @@ from agents.narrative_claim_schemas import (
     NumericClaim,
     NumericKind,
     PersistenceClaim,
+    RangeConsistencyClaim,
     ReferenceRangeClaim,
     SafetyLanguageClaim,
     StatusClaim,
@@ -57,6 +58,7 @@ class TestAllowedFacts:
     allowed_dates: set[datetime.date]
     allowed_ranges: list[ParsedRange]
     any_range_differs: bool
+    has_missing_or_unparseable_range: bool
     allowed_statuses: set[ResultStatus]
     transitions: list[TransitionContext]
     profile: ProfileSummaryContext | None
@@ -129,6 +131,9 @@ def _build_allowed_facts(test_ctx: TestExplanationContext) -> TestAllowedFacts:
         allowed_dates=dates,
         allowed_ranges=ranges,
         any_range_differs=any(tr.range_differs for tr in test_ctx.transitions),
+        has_missing_or_unparseable_range=any(
+            r.range_type in (RangeType.MISSING, RangeType.UNPARSEABLE) for r in ranges
+        ),
         allowed_statuses=statuses,
         transitions=test_ctx.transitions,
         profile=test_ctx.profile,
@@ -333,10 +338,56 @@ def _validate_status(
     )
 
 
+def _select_transitions_for_trend(
+    claim: TrendClaim, facts: TestAllowedFacts
+) -> tuple[list[TransitionContext], bool]:
+    """Bind a TrendClaim to transitions matching its sentence dates or months."""
+    if claim.sentence_dates:
+        if len(claim.sentence_dates) >= 2:
+            d_min = min(claim.sentence_dates)
+            d_max = max(claim.sentence_dates)
+            matched = [
+                t for t in facts.transitions
+                if t.previous_date >= d_min and t.current_date <= d_max
+            ]
+            return matched, True
+        target_date = claim.sentence_dates[0]
+        return [t for t in facts.transitions if t.current_date == target_date], True
+
+    if claim.sentence_months:
+        if len(claim.sentence_months) >= 2:
+            m1, m2 = claim.sentence_months[0], claim.sentence_months[-1]
+            matched = [
+                t for t in facts.transitions
+                if (t.previous_date.month == m1 and t.current_date.month == m2)
+                or (m1 < m2 and m1 <= t.previous_date.month and t.current_date.month <= m2)
+            ]
+            return matched, True
+        target_month = claim.sentence_months[0]
+        return [t for t in facts.transitions if t.current_date.month == target_month], True
+
+    return facts.transitions, False
+
+
+def _transition_supports_trend(transition: TransitionContext, trend: str | None) -> bool:
+    """Return True if a single TransitionContext supports the normalized trend."""
+    if trend == "increased":
+        return transition.absolute_change is not None and transition.absolute_change > 0
+    if trend == "decreased":
+        return transition.absolute_change is not None and transition.absolute_change < 0
+    if trend in ("returned_to_normal", "improved"):
+        return transition.label == "returned_to_normal"
+    if trend == "remained_abnormal":
+        return transition.label == "remained_abnormal"
+    if trend == "worsened":
+        return transition.label in ("newly_abnormal", "abnormal_status_changed")
+    return False
+
+
 def _validate_trend(
     claim: TrendClaim, facts: TestAllowedFacts
 ) -> ValidationIssue | None:
-    """Validate a TrendClaim against precomputed transitions and profile."""
+    """Validate a TrendClaim against the bound transition(s) or conservative rules."""
     trend = claim.normalized_trend
     if trend == "stable":
         return _issue(
@@ -350,28 +401,82 @@ def _validate_trend(
             claim.matched_text,
             f"No longitudinal transitions exist for {facts.display_name} to support '{claim.matched_text}'.",
         )
-    if trend == "increased":
-        ok = any(t.absolute_change is not None and t.absolute_change > 0 for t in facts.transitions)
-    elif trend == "decreased":
-        ok = any(t.absolute_change is not None and t.absolute_change < 0 for t in facts.transitions)
-    elif trend in ("returned_to_normal", "improved"):
-        ok = any(t.label == "returned_to_normal" for t in facts.transitions)
-    elif trend == "remained_abnormal":
-        ok = any(t.label == "remained_abnormal" for t in facts.transitions) or (
-            facts.profile is not None and facts.profile.streak_length > 1
-        )
-    elif trend == "worsened":
-        ok = any(t.label in ("newly_abnormal", "abnormal_status_changed") for t in facts.transitions)
-    else:
-        ok = False
 
-    if ok:
+    selected, is_date_bound = _select_transitions_for_trend(claim, facts)
+    if is_date_bound and not selected:
+        return _issue(
+            facts.test_id, IssueSeverity.BLOCK, ClaimCategory.TREND,
+            claim.matched_text,
+            f"No transition for {facts.display_name} matches the dates in '{claim.matched_text}'.",
+        )
+
+    if trend == "remained_abnormal":
+        if is_date_bound:
+            ok = all(_transition_supports_trend(t, trend) for t in selected)
+        else:
+            ok = facts.profile is not None and facts.profile.streak_length > 1
+        if ok:
+            return None
+        return _issue(
+            facts.test_id, IssueSeverity.BLOCK, ClaimCategory.TREND,
+            claim.matched_text,
+            f"Persistent abnormal trend '{claim.matched_text}' is not supported by consecutive observations for {facts.display_name}.",
+        )
+
+    if trend == "returned_to_normal":
+        if selected[-1].label == "returned_to_normal":
+            return None
+        return _issue(
+            facts.test_id, IssueSeverity.BLOCK, ClaimCategory.TREND,
+            claim.matched_text,
+            f"Trend '{claim.matched_text}' is not supported by the target observation sequence for {facts.display_name}.",
+        )
+
+    matches = [_transition_supports_trend(t, trend) for t in selected]
+    if all(matches):
         return None
+    if not any(matches):
+        return _issue(
+            facts.test_id, IssueSeverity.BLOCK, ClaimCategory.TREND,
+            claim.matched_text,
+            f"Trend '{claim.matched_text}' is not supported by the bound transition(s) for {facts.display_name}.",
+        )
     return _issue(
-        facts.test_id, IssueSeverity.BLOCK, ClaimCategory.TREND,
+        facts.test_id, IssueSeverity.WARN, ClaimCategory.TREND,
         claim.matched_text,
-        f"Trend '{claim.matched_text}' is not supported by transitions for {facts.display_name}.",
+        f"Trend '{claim.matched_text}' is ambiguous because historical transitions for {facts.display_name} conflict; specify dates.",
     )
+
+
+def _validate_range_consistency(
+    claim: RangeConsistencyClaim, facts: TestAllowedFacts
+) -> ValidationIssue | None:
+    """Validate claims about whether historical reference ranges changed over time."""
+    if not facts.transitions:
+        return _issue(
+            facts.test_id, IssueSeverity.BLOCK, ClaimCategory.RANGE_CONSISTENCY,
+            claim.matched_text,
+            f"Only one observation exists for {facts.display_name}; cannot assert '{claim.matched_text}'.",
+        )
+    if facts.has_missing_or_unparseable_range and not facts.any_range_differs:
+        return _issue(
+            facts.test_id, IssueSeverity.WARN, ClaimCategory.RANGE_CONSISTENCY,
+            claim.matched_text,
+            f"Some historical ranges for {facts.display_name} are missing or unparseable; '{claim.matched_text}' cannot be confirmed.",
+        )
+    if claim.claims_unchanged and facts.any_range_differs:
+        return _issue(
+            facts.test_id, IssueSeverity.BLOCK, ClaimCategory.RANGE_CONSISTENCY,
+            claim.matched_text,
+            f"Narrative claims reference ranges were unchanged for {facts.display_name}, but historical ranges differed.",
+        )
+    if not claim.claims_unchanged and not facts.any_range_differs:
+        return _issue(
+            facts.test_id, IssueSeverity.BLOCK, ClaimCategory.RANGE_CONSISTENCY,
+            claim.matched_text,
+            f"Narrative claims reference ranges differed for {facts.display_name}, but historical ranges were identical.",
+        )
+    return None
 
 
 def _validate_persistence(
@@ -444,6 +549,16 @@ def _validate_finding_claims(
         if (issue := _validate_numeric(c, facts, all_facts)) is not None:
             issues.append(issue)
     for c in claims.unit_claims:
+        is_pct_suffix = (
+            c.unit_normalized == "%"
+            and bool(facts.percent_changes)
+            and any(
+                n.kind == NumericKind.PERCENTAGE and n.end_offset == c.end_offset
+                for n in claims.numeric_claims
+            )
+        )
+        if is_pct_suffix:
+            continue
         if (issue := _validate_unit(c, facts)) is not None:
             issues.append(issue)
     for c in claims.date_claims:
@@ -460,6 +575,9 @@ def _validate_finding_claims(
             issues.append(issue)
     for c in claims.persistence_claims:
         if (issue := _validate_persistence(c, facts)) is not None:
+            issues.append(issue)
+    for c in claims.range_consistency_claims:
+        if (issue := _validate_range_consistency(c, facts)) is not None:
             issues.append(issue)
     for c in claims.safety_claims:
         issues.append(_validate_safety(c))

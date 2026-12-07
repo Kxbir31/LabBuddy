@@ -18,6 +18,7 @@ class ClaimCategory(StrEnum):
     STATUS = "STATUS"
     TREND = "TREND"
     PERSISTENCE = "PERSISTENCE"
+    RANGE_CONSISTENCY = "RANGE_CONSISTENCY"
     SAFETY_LANGUAGE = "SAFETY_LANGUAGE"
 
 
@@ -90,6 +91,15 @@ class TrendClaim(BaseClaim):
     category: ClaimCategory = ClaimCategory.TREND
     trend_phrase: str
     normalized_trend: str | None = None
+    sentence_dates: list[datetime.date] = Field(default_factory=list)
+    sentence_months: list[int] = Field(default_factory=list)
+
+
+class RangeConsistencyClaim(BaseClaim):
+    """A claim about whether historical reference ranges remained identical or differed."""
+
+    category: ClaimCategory = ClaimCategory.RANGE_CONSISTENCY
+    claims_unchanged: bool
 
 
 class PersistenceClaim(BaseClaim):
@@ -118,6 +128,7 @@ class FindingClaims(BaseModel):
     status_claims: list[StatusClaim] = Field(default_factory=list)
     trend_claims: list[TrendClaim] = Field(default_factory=list)
     persistence_claims: list[PersistenceClaim] = Field(default_factory=list)
+    range_consistency_claims: list[RangeConsistencyClaim] = Field(default_factory=list)
     safety_claims: list[SafetyLanguageClaim] = Field(default_factory=list)
 
 

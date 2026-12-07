@@ -4,7 +4,7 @@ import logging
 
 from database.models import TestProfile, TransitionRecord
 from database.repository import ReportRepository
-from memory.profile_builder import build_test_profile
+from memory.profile_builder import _filter_usable_history, build_test_profile
 from memory.transition_engine import build_transition
 
 logger = logging.getLogger(__name__)
@@ -30,7 +30,7 @@ def rebuild_user_memory(repository: ReportRepository, user_id: str) -> None:
 
     for test_id in test_ids:
         history = repository.get_user_test_history(user_id, test_id)
-        if not history:
+        if not history or not _filter_usable_history(test_id, history):
             continue
         profiles.append(build_test_profile(user_id, test_id, history))
         transitions.extend(_build_transitions_for_history(history))

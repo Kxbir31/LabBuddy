@@ -126,3 +126,41 @@ class TestProfile(BaseModel):
     last_report_id: int | None
     watch_state: str
     updated_at: datetime.datetime
+
+
+class StoredExplanationNote(BaseModel):
+    """Persisted interpretive explanation note stored in analysis_notes."""
+
+    id: int
+    report_id: int
+    user_id: str
+    test_id: str
+    narrative: str
+    source: str
+    retried: bool
+    validation_status: str
+    warnings: list[dict[str, object]]
+    report_ids: list[int]
+    context_fingerprint: str
+    error_category: str | None = None
+    model_name: str | None = None
+    schema_version: str = "1.0"
+    created_at: datetime.datetime
+
+
+class ExplanationNoteCreate(BaseModel):
+    """Input payload for persisting an accepted explanation note."""
+
+    report_id: int
+    user_id: str
+    test_id: str
+    narrative: str
+    source: str
+    retried: bool
+    validation_status: str
+    warnings: list[dict[str, object]]
+    report_ids: list[int]
+    context_fingerprint: str
+    error_category: str | None = None
+    model_name: str | None = None
+    schema_version: str = "1.0"

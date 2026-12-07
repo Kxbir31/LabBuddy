@@ -231,3 +231,179 @@ def test_safety_language_and_structural_checks() -> None:
     )
     res_dup = validate_explanation_claims(dup, _hb_glucose_context())
     assert res_dup.is_valid is False
+
+
+def _three_step_context(range_differs_mid: bool = False) -> ReportExplanationContext:
+    """Create a 3-report context: Jan->Mar increases, Mar->Jun decreases."""
+    r1_high = 16.0
+    r2_low = 13.0 if range_differs_mid else 12.0
+    r2_high = 17.0 if range_differs_mid else 16.0
+    o1 = _obs(1, datetime.date(2026, 1, 10), 11.0, "g/dL", "12.0 - 16.0", RangeType.TWO_SIDED, ResultStatus.LOW, 12.0, r1_high)
+    o2 = _obs(2, datetime.date(2026, 3, 10), 14.0, "g/dL", f"{r2_low} - {r2_high}", RangeType.TWO_SIDED, ResultStatus.NORMAL, r2_low, r2_high)
+    o3 = _obs(3, datetime.date(2026, 6, 10), 12.5, "g/dL", f"{r2_low} - {r2_high}", RangeType.TWO_SIDED, ResultStatus.LOW if range_differs_mid else ResultStatus.NORMAL, r2_low, r2_high)
+
+    t1 = TransitionContext(
+        previous_report_id=1, report_id=2,
+        previous_date=datetime.date(2026, 1, 10), current_date=datetime.date(2026, 3, 10),
+        label="returned_to_normal", previous_status=ResultStatus.LOW, current_status=ResultStatus.NORMAL,
+        previous_value_canonical=11.0, current_value_canonical=14.0,
+        absolute_change=3.0, percent_change=27.2727, range_differs=range_differs_mid,
+        previous_ref_original_text="12.0 - 16.0", current_ref_original_text=f"{r2_low} - {r2_high}",
+    )
+    t2 = TransitionContext(
+        previous_report_id=2, report_id=3,
+        previous_date=datetime.date(2026, 3, 10), current_date=datetime.date(2026, 6, 10),
+        label="newly_abnormal" if range_differs_mid else "remained_normal",
+        previous_status=ResultStatus.NORMAL,
+        current_status=ResultStatus.LOW if range_differs_mid else ResultStatus.NORMAL,
+        previous_value_canonical=14.0, current_value_canonical=12.5,
+        absolute_change=-1.5, percent_change=-10.7142, range_differs=False,
+        previous_ref_original_text=f"{r2_low} - {r2_high}", current_ref_original_text=f"{r2_low} - {r2_high}",
+    )
+    prof = ProfileSummaryContext(
+        times_seen=3, times_abnormal=2 if range_differs_mid else 1,
+        baseline_value_canonical=11.0, current_status=o3.status,
+        streak_length=1 if range_differs_mid else 0,
+        first_abnormal_date=datetime.date(2026, 1, 10),
+        last_abnormal_date=datetime.date(2026, 6, 10) if range_differs_mid else datetime.date(2026, 1, 10),
+        last_report_id=3, watch_state="abnormal" if range_differs_mid else "normal",
+    )
+    return ReportExplanationContext(
+        user_id="u1",
+        tests=[ExplanationTestContext(test_id="CBC_HEMOGLOBIN", display_name="Hemoglobin", observations=[o1, o2, o3], transitions=[t1, t2], profile=prof)],
+    )
+
+
+def test_historical_range_consistency_identical_vs_differing() -> None:
+    """Identical ranges accept unchanged claims; differing ranges block unchanged and accept differing."""
+    identical_ctx = _three_step_context(range_differs_mid=False)
+    ok_same = validate_explanation_claims(
+        ExplanationResponse(findings=[ExplanationFinding(test_id="CBC_HEMOGLOBIN", narrative="The reference range remained unchanged.")]),
+        identical_ctx,
+    )
+    assert ok_same.is_valid is True
+
+    differing_ctx = _three_step_context(range_differs_mid=True)
+    bad_same = validate_explanation_claims(
+        ExplanationResponse(findings=[ExplanationFinding(test_id="CBC_HEMOGLOBIN", narrative="The reference range remained unchanged throughout the period.")]),
+        differing_ctx,
+    )
+    assert bad_same.is_valid is False
+
+    ok_diff = validate_explanation_claims(
+        ExplanationResponse(findings=[ExplanationFinding(test_id="CBC_HEMOGLOBIN", narrative="The reference range differed between historical reports.")]),
+        differing_ctx,
+    )
+    assert ok_diff.is_valid is True
+
+
+def test_historical_range_consistency_single_observation_and_missing_ranges() -> None:
+    """Single observation blocks range-change claims; missing ranges warn conservatively."""
+    single_ctx = ReportExplanationContext(
+        user_id="u1",
+        tests=[ExplanationTestContext(test_id="CBC_HEMOGLOBIN", display_name="Hemoglobin", observations=[_obs(1, datetime.date(2026, 1, 10), 14.0, "g/dL", "12.0 - 16.0", RangeType.TWO_SIDED, ResultStatus.NORMAL, 12.0, 16.0)])],
+    )
+    single_res = validate_explanation_claims(
+        ExplanationResponse(findings=[ExplanationFinding(test_id="CBC_HEMOGLOBIN", narrative="The reference range differed over time.")]),
+        single_ctx,
+    )
+    assert single_res.is_valid is False
+
+    o1 = _obs(1, datetime.date(2026, 1, 10), 14.0, "g/dL", "", RangeType.MISSING, ResultStatus.UNKNOWN)
+    o2 = _obs(2, datetime.date(2026, 3, 10), 14.5, "g/dL", "12.0 - 16.0", RangeType.TWO_SIDED, ResultStatus.NORMAL, 12.0, 16.0)
+    tr = TransitionContext(
+        previous_report_id=1, report_id=2, previous_date=o1.report_date, current_date=o2.report_date,
+        label="remained_normal", previous_status=ResultStatus.UNKNOWN, current_status=ResultStatus.NORMAL,
+        previous_value_canonical=14.0, current_value_canonical=14.5, absolute_change=0.5, percent_change=3.57,
+        range_differs=False, previous_ref_original_text="", current_ref_original_text="12.0 - 16.0",
+    )
+    missing_ctx = ReportExplanationContext(
+        user_id="u1",
+        tests=[ExplanationTestContext(test_id="CBC_HEMOGLOBIN", display_name="Hemoglobin", observations=[o1, o2], transitions=[tr])],
+    )
+    missing_res = validate_explanation_claims(
+        ExplanationResponse(findings=[ExplanationFinding(test_id="CBC_HEMOGLOBIN", narrative="The reference range remained unchanged.")]),
+        missing_ctx,
+    )
+    assert missing_res.status == ValidationStatus.VALID_WITH_WARNINGS
+
+
+def test_date_bound_trend_prevents_earlier_transition_from_validating_later_claim() -> None:
+    """Decreased between March and June passes; increased between March and June blocks."""
+    ctx = _three_step_context(range_differs_mid=False)
+    ok_dec = validate_explanation_claims(
+        ExplanationResponse(findings=[ExplanationFinding(test_id="CBC_HEMOGLOBIN", narrative="The value decreased between March and June.")]),
+        ctx,
+    )
+    assert ok_dec.is_valid is True
+
+    bad_inc = validate_explanation_claims(
+        ExplanationResponse(findings=[ExplanationFinding(test_id="CBC_HEMOGLOBIN", narrative="The value increased between March and June.")]),
+        ctx,
+    )
+    assert bad_inc.is_valid is False
+
+
+def test_undated_conflicting_transitions_warn_conservatively() -> None:
+    """Undated directional trend with conflicting transitions produces WARN, not silent pass."""
+    ctx = _three_step_context(range_differs_mid=False)
+    res = validate_explanation_claims(
+        ExplanationResponse(findings=[ExplanationFinding(test_id="CBC_HEMOGLOBIN", narrative="The value increased.")]),
+        ctx,
+    )
+    assert res.status == ValidationStatus.VALID_WITH_WARNINGS
+
+
+def test_numeric_change_and_measurement_cannot_validate_each_other() -> None:
+    """An absolute change value (1.2) cannot validate a measurement claim (1.2 g/dL)."""
+    res = _validate_hb("Hemoglobin is 1.2 g/dL.")
+    assert res.is_valid is False
+
+
+def test_percentage_change_accepted_within_tolerance() -> None:
+    """Rounded percentage (10.6% for 10.619469%) is accepted."""
+    res = _validate_hb("Hemoglobin increased by 10.6%.")
+    assert res.is_valid is True
+
+
+def test_unexpected_finding_id_and_multiple_issues_reported() -> None:
+    """Unexpected test_id blocks; multiple issues in one finding are all reported."""
+    unexpected = ExplanationResponse(
+        findings=[
+            ExplanationFinding(test_id="CBC_HEMOGLOBIN", narrative="Hemoglobin is 12.5 g/dL."),
+            ExplanationFinding(test_id="GLUCOSE_FASTING", narrative="Glucose is 95 mg/dL."),
+            ExplanationFinding(test_id="TSH", narrative="TSH is 2.0 mIU/L."),
+        ]
+    )
+    res_unexp = validate_explanation_claims(unexpected, _hb_glucose_context())
+    assert res_unexp.is_valid is False
+
+    multi = _validate_hb("On 2020-01-01 Hemoglobin was 99.0 mg/dL and you are diagnosed with anemia.")
+    assert multi.is_valid is False
+    assert len([i for i in multi.issues if i.severity == IssueSeverity.BLOCK]) >= 4
+
+
+def test_persistent_streak_accepted_when_supported() -> None:
+    """Consecutive abnormal streak of 2 accepts 'remained elevated' and '2 consecutive reports'."""
+    o1 = _obs(1, datetime.date(2026, 1, 10), 17.5, "g/dL", "12.0 - 16.0", RangeType.TWO_SIDED, ResultStatus.HIGH, 12.0, 16.0)
+    o2 = _obs(2, datetime.date(2026, 3, 10), 18.0, "g/dL", "12.0 - 16.0", RangeType.TWO_SIDED, ResultStatus.HIGH, 12.0, 16.0)
+    tr = TransitionContext(
+        previous_report_id=1, report_id=2, previous_date=o1.report_date, current_date=o2.report_date,
+        label="remained_abnormal", previous_status=ResultStatus.HIGH, current_status=ResultStatus.HIGH,
+        previous_value_canonical=17.5, current_value_canonical=18.0, absolute_change=0.5, percent_change=2.85,
+        range_differs=False, previous_ref_original_text="12.0 - 16.0", current_ref_original_text="12.0 - 16.0",
+    )
+    prof = ProfileSummaryContext(
+        times_seen=2, times_abnormal=2, baseline_value_canonical=17.5, current_status=ResultStatus.HIGH,
+        streak_length=2, first_abnormal_date=o1.report_date, last_abnormal_date=o2.report_date,
+        last_report_id=2, watch_state="persistent_abnormal",
+    )
+    ctx = ReportExplanationContext(
+        user_id="u1",
+        tests=[ExplanationTestContext(test_id="CBC_HEMOGLOBIN", display_name="Hemoglobin", observations=[o1, o2], transitions=[tr], profile=prof)],
+    )
+    res = validate_explanation_claims(
+        ExplanationResponse(findings=[ExplanationFinding(test_id="CBC_HEMOGLOBIN", narrative="Hemoglobin remained elevated for 2 consecutive reports.")]),
+        ctx,
+    )
+    assert res.is_valid is True

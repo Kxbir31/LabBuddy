@@ -2,14 +2,19 @@
 
 import datetime
 import json
+import logging
 import sqlite3
 from pathlib import Path
 from typing import Any
 
+from pydantic import ValidationError
+
 from database.connection import open_connection
 from database.models import (
     DateSource,
+    ExplanationNoteCreate,
     HistoryPoint,
+    StoredExplanationNote,
     StoredReport,
     StoredResult,
     TestProfile,
@@ -76,6 +81,13 @@ INSERT INTO change_log (
     absolute_change, percent_change, range_differs, created_at
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 """
+
+INSERT_ANALYSIS_NOTE_SQL = """
+INSERT INTO analysis_notes (report_id, summary_text, model_name, created_at)
+VALUES (?, ?, ?, ?);
+"""
+
+logger = logging.getLogger(__name__)
 
 
 def _row_to_report(row: sqlite3.Row) -> StoredReport:
@@ -220,6 +232,57 @@ def _insert_transition_row(
             int(transition.range_differs), transition.created_at.isoformat(),
         ),
     )
+
+
+def _try_row_to_explanation_note(row: sqlite3.Row) -> StoredExplanationNote | None:
+    """Safely map an analysis_notes row to StoredExplanationNote, or None if corrupt."""
+    try:
+        payload = json.loads(row["summary_text"])
+        if not isinstance(payload, dict):
+            raise ValueError("summary_text JSON must be an object.")
+        for required_key in ("user_id", "test_id", "narrative", "source", "context_fingerprint"):
+            val = payload.get(required_key)
+            if not isinstance(val, str) or not val.strip():
+                raise ValueError(f"Missing or invalid required key '{required_key}'.")
+        return StoredExplanationNote(
+            id=row["id"],
+            report_id=row["report_id"],
+            user_id=payload["user_id"],
+            test_id=payload["test_id"],
+            narrative=payload["narrative"],
+            source=payload["source"],
+            retried=bool(payload["retried"]),
+            validation_status=str(payload["validation_status"]),
+            warnings=list(payload.get("warnings", [])),
+            report_ids=list(payload["report_ids"]),
+            context_fingerprint=payload["context_fingerprint"],
+            error_category=payload.get("error_category"),
+            model_name=row["model_name"],
+            schema_version=str(payload.get("schema_version", "1.0")),
+            created_at=datetime.datetime.fromisoformat(row["created_at"]),
+        )
+    except (json.JSONDecodeError, KeyError, TypeError, ValueError, ValidationError) as exc:
+        logger.warning(
+            "Skipping corrupted analysis_notes row id=%s: %s",
+            row["id"],
+            type(exc).__name__,
+        )
+        return None
+
+
+def _insert_analysis_note_row(
+    connection: sqlite3.Connection,
+    report_id: int,
+    summary_json: str,
+    model_name: str | None,
+    created_at: str,
+) -> int:
+    """Execute INSERT_ANALYSIS_NOTE_SQL and return the new row id."""
+    cursor = connection.execute(
+        INSERT_ANALYSIS_NOTE_SQL,
+        (report_id, summary_json, model_name, created_at),
+    )
+    return int(cursor.lastrowid)
 
 
 class ReportRepository:
@@ -464,5 +527,161 @@ class ReportRepository:
                     (user_id,),
                 ).fetchall()
             return [_row_to_transition(row) for row in rows]
+        finally:
+            connection.close()
+
+    def save_explanation_notes(
+        self, user_id: str, notes: list[ExplanationNoteCreate]
+    ) -> list[int]:
+        """Atomically persist accepted explanation notes with idempotency check."""
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        connection = open_connection(self.db_path)
+        note_ids: list[int] = []
+        try:
+            # BEGIN IMMEDIATE acquires a write lock upfront so concurrent
+            # requests cannot race between the idempotency SELECT and INSERT.
+            connection.execute("BEGIN IMMEDIATE;")
+            try:
+                for note in notes:
+                    if note.user_id != user_id:
+                        raise ReportNotFoundError("User ID mismatch for explanation note.")
+                    required_ids = list({note.report_id, *note.report_ids})
+                    placeholders = ", ".join("?" for _ in required_ids)
+                    owned_rows = connection.execute(
+                        f"SELECT id FROM reports WHERE user_id = ? AND id IN ({placeholders});",
+                        (user_id, *required_ids),
+                    ).fetchall()
+                    if len(owned_rows) != len(required_ids):
+                        raise ReportNotFoundError(
+                            f"One or more report IDs not found for user '{user_id}'."
+                        )
+                    existing_rows = connection.execute(
+                        "SELECT * FROM analysis_notes WHERE report_id = ?;",
+                        (note.report_id,),
+                    ).fetchall()
+                    matched_id = None
+                    for existing in existing_rows:
+                        parsed = _try_row_to_explanation_note(existing)
+                        if parsed is None:
+                            continue
+                        if (
+                            parsed.user_id == user_id
+                            and parsed.test_id == note.test_id
+                            and parsed.context_fingerprint == note.context_fingerprint
+                            and parsed.source == note.source
+                            and parsed.narrative == note.narrative
+                        ):
+                            matched_id = parsed.id
+                            break
+                    if matched_id is not None:
+                        note_ids.append(matched_id)
+                        continue
+                    summary_json = json.dumps(
+                        {
+                            "schema_version": note.schema_version,
+                            "user_id": note.user_id,
+                            "test_id": note.test_id,
+                            "narrative": note.narrative,
+                            "source": note.source,
+                            "retried": note.retried,
+                            "validation_status": note.validation_status,
+                            "warnings": note.warnings,
+                            "report_ids": note.report_ids,
+                            "context_fingerprint": note.context_fingerprint,
+                            "error_category": note.error_category,
+                        }
+                    )
+                    note_ids.append(
+                        _insert_analysis_note_row(
+                            connection, note.report_id, summary_json, note.model_name, now_iso
+                        )
+                    )
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+            return note_ids
+        finally:
+            connection.close()
+
+    def get_latest_explanation(
+        self, user_id: str, test_id: str
+    ) -> StoredExplanationNote | None:
+        """Return the most recent stored explanation note for (user_id, test_id)."""
+        connection = open_connection(self.db_path)
+        try:
+            rows = connection.execute(
+                "SELECT an.* FROM analysis_notes an "
+                "JOIN reports rp ON rp.id = an.report_id "
+                "WHERE rp.user_id = ? ORDER BY an.id DESC;",
+                (user_id,),
+            ).fetchall()
+            for row in rows:
+                note = _try_row_to_explanation_note(row)
+                if note is not None and note.user_id == user_id and note.test_id == test_id:
+                    return note
+            return None
+        finally:
+            connection.close()
+
+    def get_explanations_for_report(
+        self, user_id: str, report_id: int
+    ) -> list[StoredExplanationNote]:
+        """Return all stored explanation notes associated with (user_id, report_id)."""
+        connection = open_connection(self.db_path)
+        try:
+            rows = connection.execute(
+                "SELECT an.* FROM analysis_notes an "
+                "JOIN reports rp ON rp.id = an.report_id "
+                "WHERE rp.user_id = ? AND an.report_id = ? ORDER BY an.id ASC;",
+                (user_id, report_id),
+            ).fetchall()
+            notes: list[StoredExplanationNote] = []
+            for row in rows:
+                note = _try_row_to_explanation_note(row)
+                if note is not None and note.user_id == user_id:
+                    notes.append(note)
+            return notes
+        finally:
+            connection.close()
+
+    def get_explanation_history(
+        self, user_id: str, test_id: str, source: str | None = None
+    ) -> list[StoredExplanationNote]:
+        """Return chronological stored explanation notes for (user_id, test_id)."""
+        connection = open_connection(self.db_path)
+        try:
+            rows = connection.execute(
+                "SELECT an.* FROM analysis_notes an "
+                "JOIN reports rp ON rp.id = an.report_id "
+                "WHERE rp.user_id = ? ORDER BY an.id ASC;",
+                (user_id,),
+            ).fetchall()
+            notes: list[StoredExplanationNote] = []
+            for row in rows:
+                note = _try_row_to_explanation_note(row)
+                if note is None or note.user_id != user_id or note.test_id != test_id:
+                    continue
+                if source is not None and note.source != source:
+                    continue
+                notes.append(note)
+            return notes
+        finally:
+            connection.close()
+
+    def are_report_ids_active(self, user_id: str, report_ids: list[int]) -> bool:
+        """Return True when all report_ids exist for user_id and are not excluded."""
+        if not report_ids:
+            return False
+        connection = open_connection(self.db_path)
+        try:
+            placeholders = ", ".join("?" for _ in report_ids)
+            rows = connection.execute(
+                f"SELECT id FROM reports WHERE user_id = ? AND is_excluded = 0 "
+                f"AND id IN ({placeholders});",
+                (user_id, *report_ids),
+            ).fetchall()
+            active_ids = {row["id"] for row in rows}
+            return all(rid in active_ids for rid in report_ids)
         finally:
             connection.close()
