@@ -330,15 +330,16 @@ def test_user_data_reset_is_atomic_isolated_and_allows_fresh_start(
 
 
 def test_frontend_removed_individual_test_selector_and_has_reset_controls() -> None:
-    """Verify app.js uses report-centric explanations, abnormal-first dashboard, and reset UI."""
-    js = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text(
-        encoding="utf-8"
-    )
-    assert "exp-test-select" not in js
-    assert "/api/v1/explanations/reports" in js
-    assert "High Results" in js
-    assert "Low Results" in js
-    assert "Normal Results" in js
-    assert "Reset All My Data" in js
-    assert "DELETE MY DATA" in js
-    assert "/api/v1/user/data" in js
+    """Verify React frontend uses report-centric explanations, abnormal-first dashboard, and reset UI."""
+    src_dir = Path(__file__).resolve().parents[1] / "frontend" / "src"
+    dash = (src_dir / "pages" / "DashboardPage.tsx").read_text(encoding="utf-8")
+    exp = (src_dir / "pages" / "ExplanationsPage.tsx").read_text(encoding="utf-8")
+    settings = (src_dir / "pages" / "SettingsPage.tsx").read_text(encoding="utf-8")
+    assert "exp-test-select" not in exp
+    assert "/api/v1/explanations/reports" in exp
+    assert "high_results" in dash
+    assert "low_results" in dash
+    assert "Current Out-of-Range Findings" in dash
+    assert "Reset All My Data" in settings
+    assert "DELETE MY DATA" in settings
+    assert "/api/v1/user/data" in settings

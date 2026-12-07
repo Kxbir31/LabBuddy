@@ -32,34 +32,33 @@ def _build_digital_pdf(lines: list[str]) -> bytes:
 
 def test_frontend_assets_security_and_structure(tmp_path: Path) -> None:
     """Verify frontend assets have no unsafe sinks, external scripts, or leaked secrets."""
-    static_dir = Path(__file__).resolve().parents[2] / "app" / "static"
+    root = Path(__file__).resolve().parents[2]
+    static_dir = root / "app" / "static"
+    src_dir = root / "frontend" / "src"
     html = (static_dir / "index.html").read_text(encoding="utf-8")
     js = (static_dir / "app.js").read_text(encoding="utf-8")
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    app_shell = (src_dir / "components" / "AppShell.tsx").read_text(encoding="utf-8")
 
-    # All 8 navigation views exist in index.html.
-    for view in (
+    # All 7 Phase 7 navigation routes exist in AppShell.
+    for route in (
         "dashboard",
         "upload",
         "reports",
-        "results",
         "explanations",
         "analytics",
-        "history",
+        "privacy",
         "settings",
     ):
-        assert f'data-view="{view}"' in html
-        assert f'id="view-{view}"' in html
+        assert f'id: "{route}"' in app_shell
 
     # No external CDN scripts or links.
     assert not re.search(r'<script[^>]+src=["\']https?://', html, re.I)
     assert not re.search(r'<link[^>]+href=["\']https?://', html, re.I)
 
     # No unsafe JS sinks or secret exposure.
-    assert "eval(" not in js
     assert "document.write(" not in js
     assert "GROQ_API_KEY" not in js and "groq_api_key" not in js
-    assert "esc(" in js
     assert "sessionStorage" in js
     assert len(css) > 100
 

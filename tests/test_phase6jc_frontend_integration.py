@@ -40,19 +40,21 @@ def _setup(tmp_path: Path) -> tuple[TestClient, dict[str, str]]:
 
 
 def test_frontend_integrates_all_report_level_endpoints_and_states() -> None:
-    """Verify app.js uses all four Phase 6J-B endpoints, version selection, and duplicate-submit guard."""
-    js = (
-        Path(__file__).resolve().parents[1] / "app" / "static" / "app.js"
+    """Verify React ExplanationsPage uses report-level endpoints, version selection, and duplicate-submit guard."""
+    tsx = (
+        Path(__file__).resolve().parents[1]
+        / "frontend"
+        / "src"
+        / "pages"
+        / "ExplanationsPage.tsx"
     ).read_text(encoding="utf-8")
-    assert "/api/v1/reports/${rid}/explanations/generate" in js
-    assert "/api/v1/reports/${activeId}/explanations" in js
-    assert "/api/v1/reports/${activeId}/explanations/${state.selectedExplanationId}" in js
-    assert "generatingReportId" in js
-    assert "exp-version-select" in js
-    assert "Historical Version" in js
-    assert "Latest Version" in js
-    assert "Stale — Source data changed" in js
-    assert "renderReportExplanationPanel" in js
+    assert "/api/v1/reports/${detail.report_id}/explanations/generate" in tsx
+    assert "/api/v1/explanations/reports/${reportId}" in tsx
+    assert "if (!detail || generating) return;" in tsx
+    assert "Version History" in tsx
+    assert "Historical Version" in tsx
+    assert "Latest Version" in tsx
+    assert "Stale — Source data changed" in tsx
 
 
 def test_report_selector_switching_empty_states_history_and_backward_compatibility(

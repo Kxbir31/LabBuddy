@@ -159,12 +159,13 @@ def test_upload_post_persistence_failure_rolls_back_and_existing_reports_stay_in
 
 
 def test_frontend_upload_handler_contract_and_double_submit_guard() -> None:
-    """Verify app.js uses uploadingReport guard, reads res.report.id, and isolates upload errors."""
-    js = (
-        Path(__file__).resolve().parents[1] / "app" / "static" / "app.js"
-    ).read_text(encoding="utf-8")
-    assert "state.uploadingReport" in js
-    assert "res.report.id" in js
-    assert "res.report.file_name" in js
-    assert "res.extracted_count" in js
-    assert "btn.disabled = true" in js
+    """Verify React UploadPage/UploadZone use uploading guard, read result.report.id, and isolate upload errors."""
+    src_dir = Path(__file__).resolve().parents[1] / "frontend" / "src"
+    upload_page = (src_dir / "pages" / "UploadPage.tsx").read_text(encoding="utf-8")
+    upload_zone = (src_dir / "components" / "UploadZone.tsx").read_text(encoding="utf-8")
+    assert "if (uploading) return;" in upload_page
+    assert "if (uploading) return;" in upload_zone
+    assert "result.report.id" in upload_page
+    assert "result.report.file_name" in upload_page
+    assert "result.extracted_count" in upload_page
+    assert "disabled={uploading}" in upload_zone
