@@ -36,7 +36,7 @@ export function TrendSummary({ item }: { item: TrendSummaryItem }) {
         </div>
         <div>
           Last recorded:{" "}
-          <span className="text-[var(--text-primary)] font-medium">
+          <span className="text-[var(--text-primary)] font-medium whitespace-nowrap">
             {item.latest_date ?? "—"}
           </span>
         </div>

@@ -105,7 +105,7 @@ export function LongitudinalLineChart({
         aria-label={`${markerName} longitudinal chart across ${observations.length} observation(s) in ${unit}`}
       >
         <ResponsiveContainer width="100%" height="100%">
-          <LineChart data={data} margin={{ top: 10, right: 14, left: -12, bottom: 4 }}>
+          <LineChart data={data} margin={{ top: 10, right: 24, left: -8, bottom: 4 }}>
             <CartesianGrid stroke="#E6DFD3" strokeDasharray="3 3" vertical={false} />
             <XAxis
               dataKey="xKey"
