@@ -2,9 +2,13 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import App from "./App";
 import { AppShell } from "./components/AppShell";
+import { EmptyTrendState } from "./components/EmptyTrendState";
+import { HistoricalTooltip } from "./components/HistoricalTooltip";
 import { StatusChip } from "./components/StatusChip";
+import { TrendChartCard } from "./components/TrendChartCard";
 import { UploadZone } from "./components/UploadZone";
 import { PrivacyEthicsPage } from "./pages/PrivacyEthicsPage";
+import type { TrendSummaryItem } from "./types/api";
 import { storeToken, clearStoredToken } from "./api/client";
 
 const mockUser = {
@@ -244,5 +248,166 @@ describe("Phase 7 Frontend Components & Flows", () => {
     expect(screen.getByText("Measures red blood cell size variation.")).toBeInTheDocument();
     expect(screen.getByText("Should we check ferritin?")).toBeInTheDocument();
     expect(screen.queryByText("INTERNAL_RAW_VALIDATOR_WARNING")).not.toBeInTheDocument();
+  });
+
+  it("renders TrendChartCard with multi-observation progression, single observation, and unit mismatch", () => {
+    const onViewHistory = vi.fn();
+    const hbTrend: TrendSummaryItem = {
+      test_id: "CBC_HEMOGLOBIN",
+      test_name: "Hemoglobin",
+      times_seen: 3,
+      current_status: "NORMAL",
+      watch_state: "returned_to_normal",
+      latest_date: "2026-11-30",
+      has_stale_explanation: false,
+      latest_value: 15.0,
+      latest_value_text: "15.0",
+      previous_value: 14.1,
+      previous_date: "2026-09-15",
+      unit: "g/dL",
+      canonical_unit: "g/dl",
+      ref_original_text: "13.0 - 17.0",
+      ref_low: 13.0,
+      ref_high: 17.0,
+      reference_range_consistent: true,
+      unit_mismatch: false,
+      comparable_change: true,
+      absolute_change: 0.9,
+      percent_change: 6.38,
+      lowest_value: 11.2,
+      highest_value: 15.0,
+      priority_rank: 3,
+      observations: [
+        {
+          report_id: 1,
+          file_name: "rep1.pdf",
+          report_date: "2026-08-01",
+          value: 11.2,
+          value_canonical: 11.2,
+          unit: "g/dL",
+          unit_normalized: "g/dl",
+          ref_original_text: "13.0 - 17.0",
+          ref_low_canonical: 13.0,
+          ref_high_canonical: 17.0,
+          status: "LOW",
+        },
+        {
+          report_id: 2,
+          file_name: "rep2.pdf",
+          report_date: "2026-09-15",
+          value: 14.1,
+          value_canonical: 14.1,
+          unit: "g/dL",
+          unit_normalized: "g/dl",
+          ref_original_text: "13.0 - 17.0",
+          ref_low_canonical: 13.0,
+          ref_high_canonical: 17.0,
+          status: "NORMAL",
+        },
+        {
+          report_id: 3,
+          file_name: "rep3.pdf",
+          report_date: "2026-11-30",
+          value: 15.0,
+          value_canonical: 15.0,
+          unit: "g/dL",
+          unit_normalized: "g/dl",
+          ref_original_text: "13.0 - 17.0",
+          ref_low_canonical: 13.0,
+          ref_high_canonical: 17.0,
+          status: "NORMAL",
+        },
+      ],
+    };
+
+    const singleObs: TrendSummaryItem = {
+      ...hbTrend,
+      test_id: "CBC_RDW_SD",
+      test_name: "RDW-SD",
+      times_seen: 1,
+      current_status: "HIGH",
+      latest_value: 50.2,
+      latest_value_text: "50.2",
+      previous_value: null,
+      previous_date: null,
+      unit: "fL",
+      observations: [hbTrend.observations[0]],
+    };
+
+    const mismatchObs: TrendSummaryItem = {
+      ...hbTrend,
+      test_id: "SERUM_IRON",
+      test_name: "Serum Iron",
+      times_seen: 2,
+      unit_mismatch: true,
+      comparable_change: false,
+      absolute_change: null,
+      percent_change: null,
+      observations: [
+        { ...hbTrend.observations[0], value: 80, value_canonical: 80, unit: "ug/dL" },
+        { ...hbTrend.observations[1], value: 14, value_canonical: 14, unit: "umol/L" },
+      ],
+    };
+
+    render(
+      <div>
+        <TrendChartCard item={hbTrend} onViewHistory={onViewHistory} />
+        <TrendChartCard item={singleObs} onViewHistory={onViewHistory} />
+        <TrendChartCard item={mismatchObs} onViewHistory={onViewHistory} />
+        <EmptyTrendState />
+      </div>
+    );
+
+    expect(screen.getByText("Hemoglobin")).toBeInTheDocument();
+    expect(screen.getByText("3 Observations")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Changed by \+0.9 g\/dL \(\+6.38%\) since previous observation\./)
+    ).toBeInTheDocument();
+    expect(screen.getByText(/11.2 – 15 g\/dL/)).toBeInTheDocument();
+
+    expect(screen.getByText("1 Observation")).toBeInTheDocument();
+    expect(
+      screen.getByText("More reports are needed to establish a trend.")
+    ).toBeInTheDocument();
+
+    expect(
+      screen.getByText("Incompatible units recorded across reports")
+    ).toBeInTheDocument();
+    expect(screen.getByText("No longitudinal trends yet")).toBeInTheDocument();
+
+    fireEvent.click(screen.getAllByRole("button", { name: /View Full History/i })[0]);
+    expect(onViewHistory).toHaveBeenCalledWith("CBC_HEMOGLOBIN");
+  });
+
+  it("renders HistoricalTooltip with value, date, reference range, and source report", () => {
+    render(
+      <HistoricalTooltip
+        active
+        markerName="Hemoglobin"
+        payload={[
+          {
+            payload: {
+              report_id: 1,
+              file_name: "august_cbc.pdf",
+              report_date: "2026-08-01",
+              value: 11.2,
+              value_canonical: 11.2,
+              unit: "g/dL",
+              unit_normalized: "g/dl",
+              ref_original_text: "13.0 - 17.0",
+              ref_low_canonical: 13.0,
+              ref_high_canonical: 17.0,
+              status: "LOW",
+            },
+          },
+        ]}
+      />
+    );
+    expect(screen.getByText("Hemoglobin")).toBeInTheDocument();
+    expect(screen.getByText("11.2 g/dL")).toBeInTheDocument();
+    expect(screen.getByText("LOW")).toBeInTheDocument();
+    expect(screen.getByText("Date: 2026-08-01")).toBeInTheDocument();
+    expect(screen.getByText("Reference: 13.0 - 17.0")).toBeInTheDocument();
+    expect(screen.getByText("Source: august_cbc.pdf")).toBeInTheDocument();
   });
 });
