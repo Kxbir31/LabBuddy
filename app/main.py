@@ -70,11 +70,23 @@ def create_app(app_settings: AppSettings | None = None) -> FastAPI:
 
     static_dir = Path(__file__).resolve().parent / "static"
     if static_dir.is_dir():
-        app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+        class NoCacheStaticFiles(StaticFiles):
+            """Serve static bundles with revalidation so unhashed app.js/styles.css never go stale."""
+
+            async def get_response(self, path: str, scope: object) -> object:
+                response = await super().get_response(path, scope)
+                if path in ("app.js", "styles.css", "index.html"):
+                    response.headers["Cache-Control"] = "no-cache, must-revalidate"
+                return response
+
+        app.mount("/static", NoCacheStaticFiles(directory=str(static_dir)), name="static")
 
         @app.get("/", include_in_schema=False)
         def serve_index() -> FileResponse:
-            return FileResponse(static_dir / "index.html")
+            return FileResponse(
+                static_dir / "index.html",
+                headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+            )
 
     return app
 
