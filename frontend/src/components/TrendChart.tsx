@@ -8,13 +8,46 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import type { TestMeasurementPoint } from "../types/api";
+import type { ResultStatus, TestMeasurementPoint } from "../types/api";
+import { getObservationColor } from "./StatusIndicator";
 
 interface TrendChartProps {
   testName: string;
   unit: string | null;
   points: TestMeasurementPoint[];
   unitMismatch: boolean;
+}
+
+interface ChartPoint {
+  xKey: string;
+  date: string;
+  value: number;
+  unit: string;
+  status: ResultStatus;
+  ref: string;
+  reportId: number;
+}
+
+function PointDot({
+  cx,
+  cy,
+  payload,
+}: {
+  cx?: number;
+  cy?: number;
+  payload?: ChartPoint;
+}) {
+  if (cx === undefined || cy === undefined || !payload) return null;
+  return (
+    <circle
+      cx={cx}
+      cy={cy}
+      r={5}
+      fill={getObservationColor(payload.status)}
+      stroke="#FFFDF9"
+      strokeWidth={2}
+    />
+  );
 }
 
 export function TrendChart({
@@ -42,13 +75,17 @@ export function TrendChart({
     );
   }
 
-  const chartData = numericPoints.map((p) => ({
+  const chartData: ChartPoint[] = numericPoints.map((p, idx) => ({
+    xKey: `${p.report_date}__${p.report_id}__${idx}`,
     date: p.report_date,
     value: p.value_canonical as number,
     unit: p.unit_normalized || p.unit,
     status: p.status,
     ref: p.ref_original_text || "Not provided",
+    reportId: p.report_id,
   }));
+
+  const dateByKey = new Map(chartData.map((d) => [d.xKey, d.date]));
 
   const firstRefLow = numericPoints[0].ref_low_canonical;
   const firstRefHigh = numericPoints[0].ref_high_canonical;
@@ -69,7 +106,7 @@ export function TrendChart({
     ...values,
     consistentRef && firstRefHigh !== null ? firstRefHigh : -Infinity
   );
-  const pad = Math.max((maxVal - minVal) * 0.15, 1);
+  const pad = Math.max((maxVal - minVal) * 0.15, 0.5);
 
   return (
     <div className="space-y-3">
@@ -82,7 +119,8 @@ export function TrendChart({
           <LineChart data={chartData} margin={{ top: 12, right: 20, left: 4, bottom: 8 }}>
             <CartesianGrid stroke="#E6DFD3" strokeDasharray="3 3" />
             <XAxis
-              dataKey="date"
+              dataKey="xKey"
+              tickFormatter={(val: string) => dateByKey.get(val) ?? val}
               tick={{ fill: "#6B645B", fontSize: 12 }}
               stroke="#E6DFD3"
             />
@@ -107,15 +145,19 @@ export function TrendChart({
                 fontSize: "12px",
                 color: "#2B2824",
               }}
-              formatter={(value: number) => [`${value} ${unit || ""}`.trim(), testName]}
+              labelFormatter={(val: string) => `Date: ${dateByKey.get(val) ?? val}`}
+              formatter={(value: number, _name: string, props: { payload?: ChartPoint }) => [
+                `${value} ${props.payload?.unit || unit || ""} (${props.payload?.status || ""}) · Ref: ${props.payload?.ref || "Not provided"}`.trim(),
+                testName,
+              ]}
             />
             <Line
-              type="monotone"
+              type="linear"
               dataKey="value"
               stroke="#75866D"
               strokeWidth={2.5}
-              dot={{ r: 4.5, fill: "#8A9A82", stroke: "#FFFDF9", strokeWidth: 2 }}
-              activeDot={{ r: 6, fill: "#45543E" }}
+              dot={<PointDot />}
+              activeDot={{ r: 6, stroke: "#2B2824", strokeWidth: 1.5 }}
               isAnimationActive={false}
             />
           </LineChart>

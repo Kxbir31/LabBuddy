@@ -4,10 +4,12 @@ import { apiFetch } from "../api/client";
 import type { NavRoute } from "../components/AppShell";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
+import { EmptyTrendState } from "../components/EmptyTrendState";
 import { MetricCard } from "../components/MetricCard";
 import { PageHeader } from "../components/PageHeader";
 import { EmptyState, ErrorState, LoadingState, MedicalDisclaimer } from "../components/States";
 import { StatusChip } from "../components/StatusChip";
+import { TrendChartCard } from "../components/TrendChartCard";
 import type { DashboardData, ReportExplanationListItem, UserPublic } from "../types/api";
 
 interface DashboardPageProps {
@@ -25,6 +27,7 @@ export function DashboardPage({
 }: DashboardPageProps) {
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [recentReports, setRecentReports] = useState<ReportExplanationListItem[]>([]);
+  const [showAllTrends, setShowAllTrends] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -116,8 +119,9 @@ export function DashboardPage({
               }
             />
           ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-              {/* Abnormal & Recent Measurements */}
+            <>
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              {/* Current Out-of-Range Findings */}
               <div className="lg:col-span-7 space-y-5">
                 <Card padding="md" className="space-y-4">
                   <div className="flex items-center justify-between gap-2">
@@ -168,49 +172,6 @@ export function DashboardPage({
                           )}
                         </tbody>
                       </table>
-                    </div>
-                  )}
-                </Card>
-
-                <Card padding="md" className="space-y-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <h2 className="text-lg font-display font-medium m-0">
-                      Recent Changes &amp; Tracked Trends
-                    </h2>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => onNavigate("analytics")}
-                    >
-                      Open History &amp; Trends
-                    </Button>
-                  </div>
-                  {dashboard.available_trends.length === 0 ? (
-                    <p className="text-sm text-[var(--text-secondary)] m-0">
-                      Upload additional reports to compare values over time.
-                    </p>
-                  ) : (
-                    <div className="space-y-2">
-                      {dashboard.available_trends.slice(0, 6).map((t) => (
-                        <div
-                          key={t.test_id}
-                          className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] px-3.5 py-2.5 bg-[var(--bg-page)]/50"
-                        >
-                          <div>
-                            <button
-                              type="button"
-                              onClick={() => onSelectTest(t.test_id)}
-                              className="text-sm font-semibold text-[var(--accent-text)] hover:underline cursor-pointer text-left bg-transparent border-0 p-0"
-                            >
-                              {t.test_name}
-                            </button>
-                            <div className="text-xs text-[var(--text-secondary)]">
-                              {t.times_seen} observation(s) · {t.watch_state.replace(/_/g, " ")}
-                            </div>
-                          </div>
-                          <StatusChip status={t.current_status} />
-                        </div>
-                      ))}
                     </div>
                   )}
                 </Card>
@@ -280,6 +241,61 @@ export function DashboardPage({
                 </Card>
               </div>
             </div>
+
+            {/* Prominent Longitudinal Dashboard Section: Tracked Test Trends */}
+            <section aria-labelledby="tracked-trends-heading" className="space-y-4 pt-2">
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+                <div>
+                  <h2
+                    id="tracked-trends-heading"
+                    className="text-xl sm:text-2xl font-display font-medium m-0 text-[var(--text-primary)]"
+                  >
+                    Tracked Test Trends
+                  </h2>
+                  <p className="text-sm text-[var(--text-secondary)] mt-1 mb-0">
+                    Explore how your laboratory measurements have changed across reports.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {dashboard.available_trends.length > 6 ? (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setShowAllTrends((v) => !v)}
+                    >
+                      {showAllTrends
+                        ? "Show Prioritized (6)"
+                        : `Show All Markers (${dashboard.available_trends.length})`}
+                    </Button>
+                  ) : null}
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => onNavigate("analytics")}
+                  >
+                    View All Trends
+                  </Button>
+                </div>
+              </div>
+
+              {dashboard.available_trends.length === 0 ? (
+                <EmptyTrendState onUpload={() => onNavigate("upload")} />
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+                  {(showAllTrends
+                    ? dashboard.available_trends
+                    : dashboard.available_trends.slice(0, 6)
+                  ).map((item) => (
+                    <TrendChartCard
+                      key={item.test_id}
+                      item={item}
+                      onViewHistory={(tid) => onSelectTest(tid)}
+                    />
+                  ))}
+                </div>
+              )}
+            </section>
+            </>
           )}
 
           <MedicalDisclaimer />
