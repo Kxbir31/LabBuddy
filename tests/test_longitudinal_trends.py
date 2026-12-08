@@ -63,14 +63,14 @@ def _pr(
     rtype = RangeType.TWO_SIDED if (low is not None and high is not None) else RangeType.MISSING
     return ParsedResult(
         original_name=name,
-        canonical_test_id=test_id,
-        canonical_test_name=name,
+        test_id=test_id,
+        canonical_name=name,
         value=value,
         value_text=v_txt,
         unit=unit,
         unit_normalized=unit_norm,
         value_canonical=value,
-        reference_range=ParsedRange(
+        reference=ParsedRange(
             range_type=rtype,
             low=low,
             high=high,
@@ -82,7 +82,7 @@ def _pr(
         lab_flag="H" if status == ResultStatus.HIGH else ("L" if status == ResultStatus.LOW else ""),
         parse_status=ParseStatus.VERIFIED,
         source=SourceInfo(
-            page=1,
+            page_number=1,
             position=1,
             method=ExtractionMethod.TEXT_LINE,
             raw_text=f"{name} {v_txt} {unit} {ref_txt}",
