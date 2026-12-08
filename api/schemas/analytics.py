@@ -29,8 +29,26 @@ class DashboardLatestResultItem(BaseModel):
     is_lab_critical: bool
 
 
+class DashboardTrendObservation(BaseModel):
+    """Single chronological numerical observation for dashboard trend charts."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    report_id: int
+    file_name: str | None = None
+    report_date: datetime.date
+    value: float
+    value_canonical: float
+    unit: str
+    unit_normalized: str | None = None
+    ref_original_text: str = ""
+    ref_low_canonical: float | None = None
+    ref_high_canonical: float | None = None
+    status: ResultStatus
+
+
 class DashboardTrendItem(BaseModel):
-    """Summary of an available longitudinal test trend."""
+    """Summary and complete chronological series for a tracked marker on Dashboard."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -41,6 +59,24 @@ class DashboardTrendItem(BaseModel):
     watch_state: str
     latest_date: datetime.date | None = None
     has_stale_explanation: bool = False
+    latest_value: float | None = None
+    latest_value_text: str = ""
+    previous_value: float | None = None
+    previous_date: datetime.date | None = None
+    unit: str = ""
+    canonical_unit: str | None = None
+    ref_original_text: str = ""
+    ref_low: float | None = None
+    ref_high: float | None = None
+    reference_range_consistent: bool = False
+    unit_mismatch: bool = False
+    comparable_change: bool = False
+    absolute_change: float | None = None
+    percent_change: float | None = None
+    lowest_value: float | None = None
+    highest_value: float | None = None
+    priority_rank: int = 4
+    observations: list[DashboardTrendObservation] = Field(default_factory=list)
 
 
 class DashboardData(BaseModel):

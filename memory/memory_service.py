@@ -24,12 +24,11 @@ def _build_transitions_for_history(
 
 def rebuild_user_memory(repository: ReportRepository, user_id: str) -> None:
     """Rebuild all derived profiles and transitions for user_id from episodic data."""
-    test_ids = repository.get_user_test_ids(user_id)
+    histories = repository.get_all_user_test_histories(user_id)
     profiles: list[TestProfile] = []
     transitions: list[TransitionRecord] = []
 
-    for test_id in test_ids:
-        history = repository.get_user_test_history(user_id, test_id)
+    for test_id, history in histories.items():
         if not history or not _filter_usable_history(test_id, history):
             continue
         profiles.append(build_test_profile(user_id, test_id, history))

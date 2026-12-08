@@ -92,6 +92,8 @@ class HistoryPoint(BaseModel):
     lab_flag: str
     is_lab_critical: bool
     is_excluded: bool = False
+    file_name: str | None = None
+    date_source: DateSource | None = None
 
 
 class TransitionRecord(BaseModel):

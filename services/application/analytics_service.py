@@ -9,6 +9,7 @@ from api.schemas.analytics import (
     DashboardData,
     DashboardLatestResultItem,
     DashboardTrendItem,
+    DashboardTrendObservation,
     DerivedProfileSummary,
     LatestVsPreviousComparison,
     TestAnalyticsData,
@@ -18,6 +19,7 @@ from api.schemas.analytics import (
 from app.exceptions import ResourceNotFoundError
 from database.models import HistoryPoint
 from database.repository import ReportRepository
+from memory.memory_service import rebuild_user_memory
 from services.result_schemas import ResultStatus
 from services.test_catalog import load_catalog
 
@@ -37,7 +39,13 @@ class AnalyticsService:
         active_reports = [r for r in reports if not r.is_excluded]
         latest_report_date = active_reports[-1].report_date if active_reports else None
 
-        test_ids = self.repository.get_user_test_ids(user_id)
+        histories = self.repository.get_all_user_test_histories(user_id)
+        profiles = self.repository.get_all_user_test_profiles(user_id)
+        # Historical backfill: if active verified reports exist without derived profiles, rebuild once.
+        if histories and not profiles:
+            rebuild_user_memory(self.repository, user_id)
+            profiles = self.repository.get_all_user_test_profiles(user_id)
+
         latest_items: list[DashboardLatestResultItem] = []
         high_items: list[DashboardLatestResultItem] = []
         low_items: list[DashboardLatestResultItem] = []
@@ -45,8 +53,7 @@ class AnalyticsService:
         normal_items: list[DashboardLatestResultItem] = []
         trends: list[DashboardTrendItem] = []
 
-        for tid in test_ids:
-            history = self.repository.get_user_test_history(user_id, tid)
+        for tid, history in histories.items():
             if not history:
                 continue
             latest = history[-1]
@@ -73,25 +80,132 @@ class AnalyticsService:
             else:
                 other_items.append(item)
 
-            profile = self.repository.get_test_profile(user_id, tid)
+            profile = profiles.get(tid)
             latest_note = self.repository.get_latest_explanation(user_id, tid)
             note_stale = (
                 is_explanation_stale(self.repository, latest_note)
                 if latest_note is not None
                 else False
             )
-            if profile is not None:
+
+            numeric_pts = [
+                pt
+                for pt in history
+                if pt.value is not None and pt.value_canonical is not None
+            ]
+            if numeric_pts:
+                units_seen = {
+                    pt.unit_normalized for pt in numeric_pts if pt.unit_normalized
+                }
+                unit_mismatch = len(units_seen) > 1
+                canonical_unit = (
+                    next(iter(units_seen))
+                    if len(units_seen) == 1
+                    else numeric_pts[-1].unit_normalized
+                )
+                latest_num = numeric_pts[-1]
+                prev_num = numeric_pts[-2] if len(numeric_pts) >= 2 else None
+                comp = self._build_comparison(numeric_pts) if len(numeric_pts) >= 2 else None
+                comparable_change = bool(comp is not None and comp.comparable)
+                abs_change = comp.absolute_difference if comparable_change and comp else None
+                pct_change = comp.percent_difference if comparable_change and comp else None
+
+                if unit_mismatch:
+                    lowest_val = None
+                    highest_val = None
+                else:
+                    vals = [float(pt.value_canonical) for pt in numeric_pts if pt.value_canonical is not None]
+                    lowest_val = min(vals) if vals else None
+                    highest_val = max(vals) if vals else None
+
+                first_low = numeric_pts[0].ref_low_canonical
+                first_high = numeric_pts[0].ref_high_canonical
+                ref_consistent = (
+                    not unit_mismatch
+                    and first_low is not None
+                    and first_high is not None
+                    and all(
+                        pt.ref_low_canonical == first_low
+                        and pt.ref_high_canonical == first_high
+                        for pt in numeric_pts
+                    )
+                )
+
+                obs_list = [
+                    DashboardTrendObservation(
+                        report_id=pt.report_id,
+                        file_name=pt.file_name,
+                        report_date=pt.report_date,
+                        value=float(pt.value),
+                        value_canonical=float(pt.value_canonical),
+                        unit=pt.unit,
+                        unit_normalized=pt.unit_normalized,
+                        ref_original_text=pt.ref_original_text,
+                        ref_low_canonical=pt.ref_low_canonical,
+                        ref_high_canonical=pt.ref_high_canonical,
+                        status=pt.status,
+                    )
+                    for pt in numeric_pts
+                    if pt.value is not None and pt.value_canonical is not None
+                ]
+
+                if latest_num.status == ResultStatus.HIGH:
+                    priority_rank = 1
+                elif latest_num.status == ResultStatus.LOW:
+                    priority_rank = 2
+                elif latest_num.status == ResultStatus.NORMAL:
+                    status_changed = (
+                        prev_num is not None and prev_num.status != ResultStatus.NORMAL
+                    )
+                    value_changed = (
+                        comparable_change
+                        and abs_change is not None
+                        and abs_change != 0
+                    )
+                    priority_rank = 3 if (status_changed or value_changed) else 4
+                else:
+                    priority_rank = 5
+
                 trends.append(
                     DashboardTrendItem(
                         test_id=tid,
                         test_name=test_name,
-                        times_seen=profile.times_seen,
-                        current_status=profile.current_status,
-                        watch_state=profile.watch_state,
-                        latest_date=latest.report_date,
+                        times_seen=len(numeric_pts),
+                        current_status=latest_num.status,
+                        watch_state=profile.watch_state if profile else "single_observation",
+                        latest_date=latest_num.report_date,
                         has_stale_explanation=note_stale,
+                        latest_value=float(latest_num.value_canonical),
+                        latest_value_text=str(latest_num.value),
+                        previous_value=float(prev_num.value_canonical)
+                        if prev_num is not None and prev_num.value_canonical is not None
+                        else None,
+                        previous_date=prev_num.report_date if prev_num else None,
+                        unit=latest_num.unit,
+                        canonical_unit=canonical_unit,
+                        ref_original_text=latest_num.ref_original_text,
+                        ref_low=first_low if ref_consistent else latest_num.ref_low_canonical,
+                        ref_high=first_high if ref_consistent else latest_num.ref_high_canonical,
+                        reference_range_consistent=ref_consistent,
+                        unit_mismatch=unit_mismatch,
+                        comparable_change=comparable_change,
+                        absolute_change=abs_change,
+                        percent_change=pct_change,
+                        lowest_value=lowest_val,
+                        highest_value=highest_val,
+                        priority_rank=priority_rank,
+                        observations=obs_list,
                     )
                 )
+
+        trends.sort(
+            key=lambda tr: (
+                tr.priority_rank,
+                -(tr.latest_date.toordinal() if tr.latest_date else 0),
+                -tr.times_seen,
+                tr.test_name.lower(),
+            )
+        )
 
         for bucket in (latest_items, high_items, low_items, other_items, normal_items):
             bucket.sort(key=lambda x: (x.report_date, x.report_id), reverse=True)
@@ -118,7 +232,7 @@ class AnalyticsService:
             total_reports=len(reports),
             active_reports=len(active_reports),
             latest_report_date=latest_report_date,
-            tracked_tests_count=len(test_ids),
+            tracked_tests_count=len(histories),
             high_results=high_items,
             low_results=low_items,
             other_results=other_items,

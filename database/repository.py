@@ -57,6 +57,7 @@ INSERT INTO results (
 SELECT_HISTORY_SQL = """
 SELECT
     rp.id AS report_id, rp.report_date, rp.lab_name, rp.is_excluded,
+    rp.file_name, rp.date_source,
     rs.id AS result_id, rs.test_id, rs.original_name, rs.value, rs.value_canonical,
     rs.unit, rs.unit_normalized, rs.ref_original_text, rs.ref_type,
     rs.ref_low_canonical, rs.ref_high_canonical,
@@ -68,6 +69,24 @@ WHERE rp.user_id = ? AND rs.test_id = ?
   AND (? = 1 OR rp.is_excluded = 0)
   AND (? = 0 OR rs.parse_status = 'VERIFIED')
 ORDER BY rp.report_date ASC, rp.id ASC, rs.source_page ASC, rs.source_position ASC;
+"""
+
+SELECT_ALL_USER_HISTORIES_SQL = """
+SELECT
+    rp.id AS report_id, rp.report_date, rp.lab_name, rp.is_excluded,
+    rp.file_name, rp.date_source,
+    rs.id AS result_id, rs.test_id, rs.original_name, rs.value, rs.value_canonical,
+    rs.unit, rs.unit_normalized, rs.ref_original_text, rs.ref_type,
+    rs.ref_low_canonical, rs.ref_high_canonical,
+    rs.ref_low_inclusive, rs.ref_high_inclusive,
+    rs.status, rs.parse_status, rs.lab_flag, rs.is_lab_critical
+FROM results rs
+JOIN reports rp ON rp.id = rs.report_id
+WHERE rp.user_id = ?
+  AND rp.is_excluded = 0
+  AND rs.test_id IS NOT NULL
+  AND rs.parse_status = 'VERIFIED'
+ORDER BY rs.test_id ASC, rp.report_date ASC, rp.id ASC, rs.source_page ASC, rs.source_position ASC;
 """
 
 INSERT_PROFILE_SQL = """
@@ -168,6 +187,10 @@ def _row_to_history_point(row: sqlite3.Row) -> HistoryPoint:
         lab_flag=row["lab_flag"],
         is_lab_critical=bool(row["is_lab_critical"]),
         is_excluded=bool(row["is_excluded"]),
+        file_name=row["file_name"] if "file_name" in row.keys() else None,
+        date_source=DateSource(row["date_source"])
+        if "date_source" in row.keys() and row["date_source"]
+        else None,
     )
 
 
@@ -593,6 +616,36 @@ class ReportRepository:
         return self.get_test_history(
             user_id, test_id, include_excluded=False, verified_only=True
         )
+
+    def get_all_user_test_histories(
+        self, user_id: str
+    ) -> dict[str, list[HistoryPoint]]:
+        """Batch-load chronological verified histories for all user tests in one query."""
+        connection = open_connection(self.db_path)
+        try:
+            rows = connection.execute(
+                SELECT_ALL_USER_HISTORIES_SQL, (user_id,)
+            ).fetchall()
+            grouped: dict[str, list[HistoryPoint]] = {}
+            for row in rows:
+                point = _row_to_history_point(row)
+                if point.test_id is None:
+                    continue
+                grouped.setdefault(point.test_id, []).append(point)
+            return grouped
+        finally:
+            connection.close()
+
+    def get_all_user_test_profiles(self, user_id: str) -> dict[str, TestProfile]:
+        """Batch-load all stored TestProfile records for user_id keyed by test_id."""
+        connection = open_connection(self.db_path)
+        try:
+            rows = connection.execute(
+                "SELECT * FROM test_profiles WHERE user_id = ?;", (user_id,)
+            ).fetchall()
+            return {row["test_id"]: _row_to_profile(row) for row in rows}
+        finally:
+            connection.close()
 
     def replace_derived_memory(
         self,

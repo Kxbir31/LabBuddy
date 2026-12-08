@@ -58,6 +58,8 @@ CREATE TABLE IF NOT EXISTS results (
 CREATE_RESULTS_INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_results_report_id ON results(report_id);",
     "CREATE INDEX IF NOT EXISTS idx_results_test_id ON results(test_id);",
+    "CREATE INDEX IF NOT EXISTS idx_results_report_test_status ON results(report_id, test_id, parse_status);",
+    "CREATE INDEX IF NOT EXISTS idx_reports_user_excluded_date ON reports(user_id, is_excluded, report_date, id);",
 )
 
 # A historical result is a fact about what the lab printed; a later report's range

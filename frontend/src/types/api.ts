@@ -40,13 +40,46 @@ export interface DashboardResultItem {
   report_date: string;
 }
 
+export interface DashboardTrendObservation {
+  report_id: number;
+  file_name: string | null;
+  report_date: string;
+  value: number;
+  value_canonical: number;
+  unit: string;
+  unit_normalized: string | null;
+  ref_original_text: string;
+  ref_low_canonical: number | null;
+  ref_high_canonical: number | null;
+  status: ResultStatus;
+}
+
 export interface TrendSummaryItem {
   test_id: string;
   test_name: string;
   times_seen: number;
   current_status: ResultStatus;
   watch_state: string;
+  latest_date: string | null;
   has_stale_explanation: boolean;
+  latest_value: number | null;
+  latest_value_text: string;
+  previous_value: number | null;
+  previous_date: string | null;
+  unit: string;
+  canonical_unit: string | null;
+  ref_original_text: string;
+  ref_low: number | null;
+  ref_high: number | null;
+  reference_range_consistent: boolean;
+  unit_mismatch: boolean;
+  comparable_change: boolean;
+  absolute_change: number | null;
+  percent_change: number | null;
+  lowest_value: number | null;
+  highest_value: number | null;
+  priority_rank: number;
+  observations: DashboardTrendObservation[];
 }
 
 export interface DashboardData {
