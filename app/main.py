@@ -1,11 +1,12 @@
 """FastAPI application entry point and factory for LabBuddy."""
 
+import hashlib
 import logging
 from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from api.routes.analytics import router as analytics_router
@@ -82,9 +83,18 @@ def create_app(app_settings: AppSettings | None = None) -> FastAPI:
         app.mount("/static", NoCacheStaticFiles(directory=str(static_dir)), name="static")
 
         @app.get("/", include_in_schema=False)
-        def serve_index() -> FileResponse:
-            return FileResponse(
-                static_dir / "index.html",
+        def serve_index() -> HTMLResponse:
+            html = (static_dir / "index.html").read_text(encoding="utf-8")
+            js_path = static_dir / "app.js"
+            css_path = static_dir / "styles.css"
+            if js_path.exists():
+                js_ver = hashlib.sha256(js_path.read_bytes()).hexdigest()[:10]
+                html = html.replace('"/static/app.js"', f'"/static/app.js?v={js_ver}"')
+            if css_path.exists():
+                css_ver = hashlib.sha256(css_path.read_bytes()).hexdigest()[:10]
+                html = html.replace('"/static/styles.css"', f'"/static/styles.css?v={css_ver}"')
+            return HTMLResponse(
+                content=html,
                 headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
             )
 
