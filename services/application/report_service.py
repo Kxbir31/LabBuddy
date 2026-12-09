@@ -1,6 +1,7 @@
 """Application service for PDF report upload, management, and result viewing."""
 
 import datetime
+import logging
 import math
 import os
 import sqlite3
@@ -30,6 +31,8 @@ from config.settings import Settings
 from database.models import DateSource, StoredReport
 from database.repository import ReportRepository
 from memory.memory_service import rebuild_user_memory
+from retrieval.chunker import chunk_laboratory_report
+from retrieval.vector_store import VectorStore
 from services.errors import (
     DuplicateReportError,
     NotAPdfError,
@@ -139,6 +142,27 @@ class ReportAppService:
                     "Report ingestion failed while updating longitudinal memory. No partial data was retained."
                 ) from exc
             stored = self._get_owned_report(user_id, report_id)
+            try:
+                chunks = chunk_laboratory_report(
+                    user_id=user_id,
+                    report_id=report_id,
+                    report_date=resolved_date,
+                    file_name=safe_filename,
+                    lab_name=stored.lab_name,
+                    ingested=ingested,
+                    parsed_results=outcome.results,
+                )
+                VectorStore(self.repository.db_path).upsert_report_chunks(
+                    user_id=user_id,
+                    report_id=report_id,
+                    chunks=chunks,
+                )
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    "Semantic chunk indexing failed for user=%s report=%s.",
+                    user_id,
+                    report_id,
+                )
             summary = self._to_report_summary(stored)
             return ReportUploadData(
                 report=summary,

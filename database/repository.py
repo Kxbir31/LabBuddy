@@ -573,6 +573,9 @@ class ReportRepository:
             connection.execute("BEGIN IMMEDIATE;")
             try:
                 connection.execute(
+                    "DELETE FROM report_chunks WHERE user_id = ?;", (user_id,)
+                )
+                connection.execute(
                     "DELETE FROM report_explanations WHERE user_id = ?;", (user_id,)
                 )
                 connection.execute("DELETE FROM reports WHERE user_id = ?;", (user_id,))

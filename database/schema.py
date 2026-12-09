@@ -187,6 +187,32 @@ CREATE_REPORT_EXPLANATIONS_INDEX = (
     "ON report_explanations(user_id, report_id, id DESC);"
 )
 
+CREATE_REPORT_CHUNKS_TABLE = """
+CREATE TABLE IF NOT EXISTS report_chunks (
+    chunk_id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    report_id INTEGER NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+    chunk_index INTEGER NOT NULL,
+    section_name TEXT NOT NULL,
+    document_type TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    source_reference TEXT NOT NULL,
+    report_date TEXT NOT NULL,
+    test_ids_json TEXT NOT NULL DEFAULT '[]',
+    content_hash TEXT NOT NULL,
+    chunk_text TEXT NOT NULL,
+    metadata_json TEXT NOT NULL,
+    embedding_json TEXT NOT NULL,
+    embedding_model TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+"""
+
+CREATE_REPORT_CHUNKS_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_report_chunks_user_report "
+    "ON report_chunks(user_id, report_id, chunk_index);"
+)
+
 
 def initialize_schema(connection: sqlite3.Connection) -> None:
     """Create all tables, indexes, and triggers, and record schema version."""
@@ -203,6 +229,8 @@ def initialize_schema(connection: sqlite3.Connection) -> None:
         CREATE_USER_SESSIONS_INDEX,
         CREATE_REPORT_EXPLANATIONS_TABLE,
         CREATE_REPORT_EXPLANATIONS_INDEX,
+        CREATE_REPORT_CHUNKS_TABLE,
+        CREATE_REPORT_CHUNKS_INDEX,
     )
     connection.execute("BEGIN IMMEDIATE;")
     try:
