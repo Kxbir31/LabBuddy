@@ -86,10 +86,10 @@ def _check_flag_agreement(
 
 
 def _scale_optional(number: float | None, unit_match: UnitMatch | None) -> float | None:
-    """Multiply a parsed number by the matched unit factor, or return None."""
+    """Convert a parsed number using canonical = (original * factor) + offset_value."""
     if number is None or unit_match is None:
         return None
-    return round(number * unit_match.factor, 10)
+    return round((number * unit_match.factor) + unit_match.offset_value, 10)
 
 
 def _compute_status(value: float | None, parsed_range: ParsedRange) -> ResultStatus:

@@ -40,7 +40,7 @@ from services.errors import (
 from services.ingestion import ingest_report
 from services.pdf_extractor import BYTES_PER_MEGABYTE
 from services.report_parser import parse_report
-from services.result_schemas import ResultStatus
+from services.result_schemas import ParseStatus, ResultStatus
 
 UPLOAD_CHUNK_SIZE = 65536
 
@@ -99,7 +99,10 @@ class ReportAppService:
                 raise ProcessingError(str(exc)) from exc
 
             ingested = ingested.model_copy(update={"file_name": safe_filename})
-            outcome = parse_report(ingested)
+            runtime_catalog = self.repository.get_active_catalog_entries(
+                active_only=True
+            )
+            outcome = parse_report(ingested, catalog=runtime_catalog)
 
             if report_date is not None:
                 resolved_date = report_date
@@ -114,9 +117,15 @@ class ReportAppService:
                 )
 
             has_needs_review = any(
-                r.parse_status.value == "NEEDS_REVIEW" for r in outcome.results
+                r.parse_status == ParseStatus.NEEDS_REVIEW for r in outcome.results
             )
-            processing_status = "needs_review" if has_needs_review else "processed"
+            has_unparsed_rows = bool(outcome.unparsed_rows)
+            has_no_results = len(outcome.results) == 0
+            processing_status = (
+                "needs_review"
+                if (has_needs_review or has_unparsed_rows or has_no_results)
+                else "processed"
+            )
             extraction_metadata = {
                 "extracted_count": len(outcome.results),
                 "unparsed_row_count": len(outcome.unparsed_rows),

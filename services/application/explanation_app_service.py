@@ -37,7 +37,6 @@ from database.models import (
 from database.repository import ReportRepository
 from services.errors import ReportNotFoundError
 from services.result_schemas import ResultStatus
-from services.test_catalog import load_catalog
 
 
 class ExplanationAppService:
@@ -47,7 +46,8 @@ class ExplanationAppService:
         self.repository = repository
         self.ai_settings = ai_settings
         self._catalog_names = {
-            entry.test_id: entry.canonical_name for entry in load_catalog()
+            entry.parameter_id: entry.canonical_name
+            for entry in repository.list_parameters(active_only=False)
         }
 
     def generate_explanations(

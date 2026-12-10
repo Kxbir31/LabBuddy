@@ -16,10 +16,11 @@ TEN_STAR_PATTERN = re.compile(r"10\*(\d)")
 
 
 class UnitAlias(BaseModel):
-    """A recognized unit spelling paired with its exact scale factor."""
+    """A recognized unit spelling paired with its exact scale factor and offset."""
 
     text: str
     factor: float = 1.0
+    offset_value: float = 0.0
 
 
 class UnitMatch(BaseModel):
@@ -27,6 +28,7 @@ class UnitMatch(BaseModel):
 
     canonical_unit: str
     factor: float
+    offset_value: float = 0.0
 
 
 class CatalogEntry(BaseModel):
@@ -107,7 +109,11 @@ def match_unit(unit_text: str, entry: CatalogEntry) -> UnitMatch | None:
         return None
     for alias in entry.unit_aliases:
         if normalize_unit_key(alias.text) == target_key:
-            return UnitMatch(canonical_unit=entry.canonical_unit, factor=alias.factor)
+            return UnitMatch(
+                canonical_unit=entry.canonical_unit,
+                factor=alias.factor,
+                offset_value=alias.offset_value,
+            )
     return None
 
 

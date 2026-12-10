@@ -39,7 +39,12 @@ from services.result_schemas import (
     ResultStatus,
 )
 from services.schemas import IngestedReport
-from services.test_catalog import normalize_test_name, normalize_unit_key
+from services.test_catalog import (
+    CatalogEntry,
+    UnitAlias,
+    normalize_test_name,
+    normalize_unit_key,
+)
 
 INSERT_REPORT_SQL = """
 INSERT INTO reports (
@@ -1352,6 +1357,68 @@ class ReportRepository:
                 )
                 for row in rows
             ]
+        finally:
+            connection.close()
+
+    def get_active_catalog_entries(
+        self, active_only: bool = True
+    ) -> list[CatalogEntry]:
+        """Load runtime parameter definitions, aliases, and conversions from SQLite."""
+        connection = open_connection(self.db_path)
+        try:
+            sql = "SELECT * FROM parameter_registry"
+            if active_only:
+                sql += " WHERE is_active = 1"
+            sql += " ORDER BY parameter_id ASC;"
+            param_rows = connection.execute(sql).fetchall()
+
+            alias_rows = connection.execute(
+                "SELECT parameter_id, alias_raw FROM parameter_aliases ORDER BY id ASC;"
+            ).fetchall()
+            aliases_by_pid: dict[str, list[str]] = {}
+            for row in alias_rows:
+                aliases_by_pid.setdefault(row["parameter_id"], []).append(
+                    row["alias_raw"]
+                )
+
+            conv_rows = connection.execute(
+                "SELECT parameter_id, unit_raw, scale_factor, offset_value "
+                "FROM unit_conversions ORDER BY id ASC;"
+            ).fetchall()
+            convs_by_pid: dict[str, list[UnitAlias]] = {}
+            for row in conv_rows:
+                convs_by_pid.setdefault(row["parameter_id"], []).append(
+                    UnitAlias(
+                        text=row["unit_raw"],
+                        factor=float(row["scale_factor"]),
+                        offset_value=float(row["offset_value"]),
+                    )
+                )
+
+            entries: list[CatalogEntry] = []
+            for row in param_rows:
+                pid = row["parameter_id"]
+                entries.append(
+                    CatalogEntry(
+                        parameter_id=pid,
+                        canonical_name=row["canonical_name"],
+                        category=row["category"],
+                        aliases=aliases_by_pid.get(pid, []),
+                        canonical_unit=row["canonical_unit"],
+                        unit_aliases=convs_by_pid.get(pid, []),
+                        plausible_min=(
+                            float(row["plausible_min"])
+                            if row["plausible_min"] is not None
+                            else float("-inf")
+                        ),
+                        plausible_max=(
+                            float(row["plausible_max"])
+                            if row["plausible_max"] is not None
+                            else float("inf")
+                        ),
+                    )
+                )
+            return entries
         finally:
             connection.close()
 

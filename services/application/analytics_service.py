@@ -21,7 +21,6 @@ from database.models import HistoryPoint
 from database.repository import ReportRepository
 from memory.memory_service import rebuild_user_memory
 from services.result_schemas import ResultStatus
-from services.test_catalog import load_catalog
 
 
 class AnalyticsService:
@@ -30,7 +29,8 @@ class AnalyticsService:
     def __init__(self, repository: ReportRepository) -> None:
         self.repository = repository
         self._catalog_names = {
-            entry.test_id: entry.canonical_name for entry in load_catalog()
+            entry.parameter_id: entry.canonical_name
+            for entry in repository.list_parameters(active_only=False)
         }
 
     def get_dashboard(self, user_id: str) -> DashboardData:
