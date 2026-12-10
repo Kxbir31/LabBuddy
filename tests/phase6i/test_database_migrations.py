@@ -34,17 +34,97 @@ from services.schemas import IngestedReport, ReportMetadata
 
 
 def _create_phase5_db(db_path: Path) -> None:
-    """Create a Phase 5 database with only the original 5 tables and PRAGMA user_version=1."""
+    """Create a Phase 5 v1 database with only the original 5 tables and PRAGMA user_version=1."""
+    v1_reports = """
+    CREATE TABLE IF NOT EXISTS reports (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL,
+        file_hash TEXT NOT NULL,
+        file_name TEXT NOT NULL,
+        report_date TEXT NOT NULL,
+        date_source TEXT NOT NULL CHECK (date_source IN ('parsed', 'user_confirmed')),
+        date_label TEXT,
+        lab_name TEXT,
+        page_count INTEGER NOT NULL,
+        uploaded_at TEXT NOT NULL,
+        is_excluded INTEGER NOT NULL DEFAULT 0 CHECK (is_excluded IN (0, 1)),
+        UNIQUE (user_id, file_hash)
+    );
+    """
+    v1_results = """
+    CREATE TABLE IF NOT EXISTS results (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        report_id INTEGER NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+        original_name TEXT NOT NULL,
+        test_id TEXT,
+        canonical_name TEXT,
+        value REAL,
+        value_text TEXT NOT NULL,
+        unit TEXT NOT NULL,
+        unit_normalized TEXT,
+        value_canonical REAL,
+        ref_original_text TEXT NOT NULL,
+        ref_type TEXT NOT NULL,
+        ref_low REAL,
+        ref_high REAL,
+        ref_low_inclusive INTEGER NOT NULL,
+        ref_high_inclusive INTEGER NOT NULL,
+        ref_low_canonical REAL,
+        ref_high_canonical REAL,
+        status TEXT NOT NULL,
+        lab_flag TEXT NOT NULL DEFAULT '',
+        is_lab_critical INTEGER NOT NULL DEFAULT 0,
+        parse_status TEXT NOT NULL,
+        review_reasons TEXT NOT NULL,
+        source_page INTEGER NOT NULL,
+        source_position INTEGER NOT NULL,
+        source_method TEXT NOT NULL,
+        source_raw_text TEXT NOT NULL
+    );
+    """
+    v1_change_log = """
+    CREATE TABLE IF NOT EXISTS change_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        report_id INTEGER NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+        previous_report_id INTEGER REFERENCES reports(id) ON DELETE CASCADE,
+        test_id TEXT NOT NULL,
+        label TEXT NOT NULL,
+        previous_status TEXT,
+        current_status TEXT NOT NULL,
+        previous_value_canonical REAL,
+        current_value_canonical REAL,
+        absolute_change REAL,
+        percent_change REAL,
+        range_differs INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+    );
+    """
+    v1_test_profiles = """
+    CREATE TABLE IF NOT EXISTS test_profiles (
+        user_id TEXT NOT NULL,
+        test_id TEXT NOT NULL,
+        times_seen INTEGER NOT NULL,
+        times_abnormal INTEGER NOT NULL,
+        baseline_value_canonical REAL,
+        current_status TEXT NOT NULL,
+        streak_length INTEGER NOT NULL,
+        first_abnormal_date TEXT,
+        last_abnormal_date TEXT,
+        last_report_id INTEGER REFERENCES reports(id) ON DELETE SET NULL,
+        watch_state TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, test_id)
+    );
+    """
     conn = open_connection(db_path)
     try:
         with conn:
             for stmt in (
-                CREATE_REPORTS_TABLE,
-                CREATE_RESULTS_TABLE,
-                *CREATE_RESULTS_INDEXES,
+                v1_reports,
+                v1_results,
                 CREATE_RESULTS_IMMUTABILITY_TRIGGER,
-                CREATE_CHANGE_LOG_TABLE,
-                CREATE_TEST_PROFILES_TABLE,
+                v1_change_log,
+                v1_test_profiles,
                 CREATE_ANALYSIS_NOTES_TABLE,
             ):
                 conn.execute(stmt)
@@ -120,9 +200,13 @@ def test_fresh_and_repeated_initialization(tmp_path: Path) -> None:
             "analysis_notes",
             "users",
             "user_sessions",
+            "parameter_registry",
+            "parameter_aliases",
+            "unit_conversions",
+            "legacy_parameter_mapping",
         }.issubset(tables)
         assert conn.execute("PRAGMA foreign_keys;").fetchone()[0] == 1
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 1
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 2
     finally:
         conn.close()
 
@@ -134,10 +218,9 @@ def test_phase5_db_with_user_data_and_explanations_upgrades_intact(
     db_path = tmp_path / "phase5.db"
     _create_phase5_db(db_path)
 
-    # Populate using Phase 5 schema before auth tables exist.
-    conn = open_connection(db_path)
-    conn.close()
+    # Populate using Phase 5 schema before auth tables exist, then upgrade.
     repo = ReportRepository(db_path)
+    repo.create_user("legacy_u1", "legacy@example.com", "Legacy User", "scrypt$aa$bb")
     rid = repo.save_report(
         "legacy_u1",
         _sample_ingested("h_legacy"),

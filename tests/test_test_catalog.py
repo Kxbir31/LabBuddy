@@ -34,7 +34,7 @@ def test_load_catalog_rejects_duplicate_test_ids(tmp_path: Path) -> None:
     }
     bad_file = tmp_path / "dup.json"
     bad_file.write_text(json.dumps({"entries": [entry, entry]}), encoding="utf-8")
-    with pytest.raises(ValueError, match="Duplicate test_id"):
+    with pytest.raises(ValueError, match="Duplicate parameter_id"):
         load_catalog(bad_file)
 
 

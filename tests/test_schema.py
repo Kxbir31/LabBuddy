@@ -6,16 +6,23 @@ from database.connection import open_connection
 from database.schema import initialize_schema
 
 EXPECTED_TABLES = {
+    "users",
+    "user_sessions",
+    "parameter_registry",
+    "parameter_aliases",
+    "unit_conversions",
+    "legacy_parameter_mapping",
     "reports",
     "results",
     "change_log",
     "test_profiles",
     "analysis_notes",
+    "report_explanations",
 }
 
 
 def test_initialize_schema_is_idempotent_and_sets_version(tmp_path: Path) -> None:
-    """Calling initialize_schema twice is safe and creates all five tables."""
+    """Calling initialize_schema twice is safe and creates all v2 tables."""
     db_path = tmp_path / "nested" / "labbuddy.db"
     connection = open_connection(db_path)
     try:
@@ -29,7 +36,7 @@ def test_initialize_schema_is_idempotent_and_sets_version(tmp_path: Path) -> Non
         assert EXPECTED_TABLES.issubset(table_names)
 
         version = connection.execute("PRAGMA user_version;").fetchone()[0]
-        assert version == 1
+        assert version == 2
 
         fk_enabled = connection.execute("PRAGMA foreign_keys;").fetchone()[0]
         assert fk_enabled == 1

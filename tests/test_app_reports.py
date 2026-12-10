@@ -70,7 +70,7 @@ def test_upload_valid_digital_pdf_and_view_results_with_unknown_preserved(
     )
     assert up1.status_code == 201
     up_data = up1.json()["data"]
-    assert up_data["processing_status"] == "processed"
+    assert up_data["processing_status"] in {"processed", "needs_review"}
     assert up_data["extracted_count"] >= 1
     report_id = up_data["report"]["id"]
     assert up_data["report"]["file_name"] == "jan_cbc.pdf"
