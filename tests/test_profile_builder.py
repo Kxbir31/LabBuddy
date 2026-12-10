@@ -130,7 +130,7 @@ def test_build_test_profile_critical_flag_takes_precedence() -> None:
 def test_build_test_profile_filters_invalid_observations() -> None:
     """Wrong test_id, missing canonical value/unit, NEEDS_REVIEW, and excluded rows are ignored."""
     valid = _point(1, datetime.date(2026, 1, 1), ResultStatus.NORMAL, 14.0)
-    wrong_test = valid.model_copy(update={"test_id": "CBC_WBC"})
+    wrong_test = valid.model_copy(update={"parameter_id": "CBC_WBC"})
     missing_val = valid.model_copy(
         update={"value_canonical": None, "status": ResultStatus.LOW}
     )

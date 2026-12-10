@@ -99,6 +99,7 @@ def _seed_cbc_report(repo: ReportRepository) -> int:
 def test_cbc_10_6_ul_and_percent_units_pass_with_zero_warnings(tmp_path: Path) -> None:
     """Valid 10^6/uL and %-unit CBC narratives produce zero false-positive warnings."""
     repo = ReportRepository(tmp_path / "cbc.db")
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
     _seed_cbc_report(repo)
     ctx = build_explanation_context(repo, "u1")
 
@@ -124,6 +125,7 @@ def test_cross_test_value_6_unit_ul_and_fake_percent_change_still_blocked(
 ) -> None:
     """Cross-test value 6, wrong unit /uL, and fake % change cues are strictly blocked."""
     repo = ReportRepository(tmp_path / "cbc_bad.db")
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
     _seed_cbc_report(repo)
     ctx = build_explanation_context(repo, "u1")
 
@@ -154,6 +156,7 @@ def test_patient_oriented_abnormal_sections_and_safe_fallback(
 ) -> None:
     """HIGH/LOW findings get patient sections; unsafe LLM triggers safe non-speculative fallback."""
     repo = ReportRepository(tmp_path / "med.db")
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
     ing = IngestedReport(
         file_name="med.pdf",
         file_hash="h_med",

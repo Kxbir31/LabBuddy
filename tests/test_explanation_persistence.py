@@ -99,6 +99,7 @@ def test_end_to_end_initial_retry_and_fallback_persistence(
 ) -> None:
     """Exercise full pipeline + persistence for INITIAL, RETRY, and FALLBACK sources."""
     repo = ReportRepository(tmp_path / "e2e.db")
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
     r1, r2 = _seed_two_reports(repo, "u1")
     settings = Settings(_env_file=None, groq_api_key="test-key-not-used")
 
@@ -188,6 +189,7 @@ def test_stale_detection_on_exclude_delete_and_new_report(
 ) -> None:
     """Stored notes become stale when a report is excluded, deleted, or superseded."""
     repo = ReportRepository(tmp_path / "stale.db")
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
     r1, r2 = _seed_two_reports(repo, "u1")
     settings = Settings(_env_file=None, groq_api_key="test-key-not-used")
 
@@ -234,6 +236,8 @@ def test_atomic_rollback_and_user_isolation_for_notes(
 ) -> None:
     """Failed multi-note save rolls back atomically, and users cannot access each other's notes."""
     repo = ReportRepository(tmp_path / "iso.db")
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
+    repo.create_user("u2", "u2@example.com", "User 2", "hash")
     _, r2 = _seed_two_reports(repo, "u1")
     u2_r = repo.save_report(
         "u2",

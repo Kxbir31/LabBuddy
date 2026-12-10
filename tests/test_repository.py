@@ -90,6 +90,8 @@ def _make_result(
 def test_save_report_round_trip(tmp_path: Path) -> None:
     """Every stored report and result field matches the input objects."""
     repo = ReportRepository(tmp_path / "test.db")
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
+    repo.create_user("u2", "u2@example.com", "User 2", "hash")
     parsed = _make_result(
         reasons=["lab_flag_disagrees"], parse_status=ParseStatus.NEEDS_REVIEW
     )
@@ -118,6 +120,8 @@ def test_save_report_round_trip(tmp_path: Path) -> None:
 def test_duplicates_rejected_per_user_and_allowed_across_users(tmp_path: Path) -> None:
     """Same (user, hash) raises DuplicateReportError; different user is allowed."""
     repo = ReportRepository(tmp_path / "test.db")
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
+    repo.create_user("u2", "u2@example.com", "User 2", "hash")
     outcome = ParseOutcome(results=[_make_result()], unparsed_rows=[])
     repo.save_report(
         "u1",
@@ -153,6 +157,8 @@ def test_save_report_is_atomic_on_result_failure(
     """Failure on the second result rolls back the report and first result."""
     db_path = tmp_path / "atomic.db"
     repo = ReportRepository(db_path)
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
+    repo.create_user("u2", "u2@example.com", "User 2", "hash")
     original_insert = repo_module._insert_result_row
     calls = 0
 
@@ -188,6 +194,8 @@ def test_results_immutability_trigger(tmp_path: Path) -> None:
     """Immutable columns raise IntegrityError on UPDATE; review columns succeed."""
     db_path = tmp_path / "imm.db"
     repo = ReportRepository(db_path)
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
+    repo.create_user("u2", "u2@example.com", "User 2", "hash")
     report_id = repo.save_report(
         "u1",
         _make_ingested("h_imm"),
@@ -225,6 +233,7 @@ def test_results_immutability_trigger(tmp_path: Path) -> None:
 def test_history_ordering_filters_and_preserved_ranges(tmp_path: Path) -> None:
     """History orders by report_date then id, preserves ranges, and filters excluded/unverified."""
     repo = ReportRepository(tmp_path / "hist.db")
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
     r2 = repo.save_report(
         "u1",
         _make_ingested("h2"),
@@ -285,6 +294,8 @@ def test_delete_report_cascades_and_delete_all_user_data(tmp_path: Path) -> None
     """delete_report cascades cleanly; delete_all_user_data isolates by user."""
     db_path = tmp_path / "del.db"
     repo = ReportRepository(db_path)
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
+    repo.create_user("u2", "u2@example.com", "User 2", "hash")
     r1 = repo.save_report(
         "u1",
         _make_ingested("h1"),
@@ -346,6 +357,7 @@ def test_history_same_day_report_id_and_source_position_ordering(
 ) -> None:
     """Same-day reports order by report_id, and rows within a report by page then position."""
     repo = ReportRepository(tmp_path / "order.db")
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
     p2_pos2 = _make_result(value=15.0).model_copy(
         update={
             "source": SourceInfo(

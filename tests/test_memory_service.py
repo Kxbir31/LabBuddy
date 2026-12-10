@@ -76,6 +76,7 @@ def _result(
 def test_rebuild_creates_profiles_transitions_and_is_idempotent(tmp_path: Path) -> None:
     """Repeated rebuilds produce identical values without duplicates or episodic changes."""
     repo = ReportRepository(tmp_path / "mem.db")
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
     r1 = repo.save_report(
         "u1",
         _ingested("h1"),
@@ -117,6 +118,7 @@ def test_rebuild_ignores_unverified_unmapped_and_excluded_or_deleted(
 ) -> None:
     """NEEDS_REVIEW, unmapped, excluded, and deleted reports are handled cleanly."""
     repo = ReportRepository(tmp_path / "filter.db")
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
     r1 = repo.save_report(
         "u1",
         _ingested("h1"),
@@ -182,6 +184,8 @@ def test_rebuild_is_atomic_and_isolated_by_user(
 ) -> None:
     """Failed profile or transition insert rolls back without affecting old memory or other users."""
     repo = ReportRepository(tmp_path / "atomic.db")
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
+    repo.create_user("u2", "u2@example.com", "User 2", "hash")
     repo.save_report(
         "u1",
         _ingested("h1"),

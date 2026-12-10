@@ -38,6 +38,7 @@ def test_rdw_sd_h_single_observation_persisted_and_retrieved_without_profile(
 ) -> None:
     """RDW-SD H (50.2 fl, 39.0-46.0, HIGH) is verified, persisted, and retrieved cleanly."""
     repo = ReportRepository(tmp_path / "rdw.db")
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
     ingested = _ingest_text(
         "h_rdw",
         "Report Date: 10/01/2026\nRDW-SD H 50.2 fl 39.0-46.0\n",
@@ -78,6 +79,7 @@ def test_trailing_flag_stripping_works_generally_for_other_tests(
 ) -> None:
     """Trailing inline flags like 'Hemoglobin L' map cleanly without hardcoding."""
     repo = ReportRepository(tmp_path / "general_flag.db")
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
     ingested = _ingest_text(
         "h_hb_l",
         "Report Date: 10/01/2026\nHemoglobin L 11.2 g/dL 13.0-17.0\n",
@@ -101,6 +103,7 @@ def test_report_retrieval_handles_unknown_excluded_deleted_multiple_and_empty(
 ) -> None:
     """Verified retrieval respects exclusions/deletions and retains UNKNOWN-status results."""
     repo = ReportRepository(tmp_path / "multi.db")
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
     ing1 = _ingest_text("h1", "Report 1")
     out1 = ParseOutcome(
         results=[

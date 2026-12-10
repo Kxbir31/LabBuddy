@@ -68,6 +68,7 @@ def test_context_construction_and_rdw_sd_h_and_eligibility_edge_cases(
 ) -> None:
     """Context includes RDW-SD H & UNKNOWN/single-obs tests, rejects excluded/deleted/empty/cross-user."""
     repo = ReportRepository(tmp_path / "ctx.db")
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
     ing = _ingest("h1", "Report Date: 10/01/2026\nRDW-SD H 50.2 fl 39.0-46.0\n")
     out = parse_report(ing)
     r1 = repo.save_report(
@@ -175,6 +176,7 @@ def test_generation_validation_retry_fallback_idempotency_and_staleness(
 ) -> None:
     """Tests ADK generation, 1-retry cap, deterministic fallback, idempotency, and isolated staleness."""
     repo = ReportRepository(tmp_path / "service.db")
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
     settings = Settings(_env_file=None, groq_api_key="test-key-not-used")
     ing = _ingest("h1", "Report Date: 10/01/2026\nRDW-SD H 50.2 fl 39.0-46.0\n")
     r1 = repo.save_report(
@@ -261,6 +263,7 @@ def test_concurrent_report_explanation_persistence_is_idempotent(
     """Two threads saving the same fingerprint concurrently produce exactly one row."""
     db_path = tmp_path / "conc_rep.db"
     repo = ReportRepository(db_path)
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
     ing = _ingest("h1", "Report Date: 10/01/2026\nRDW-SD H 50.2 fl 39.0-46.0\n")
     r1 = repo.save_report(
         "u1",

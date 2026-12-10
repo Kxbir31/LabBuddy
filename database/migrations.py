@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from database.connection import enable_wal_mode, open_connection
 from database.schema import (
+    CREATE_ANALYSIS_NOTES_TABLE,
     CREATE_CHANGE_LOG_INDEX,
     CREATE_CHANGE_LOG_TABLE,
     CREATE_LEGACY_PARAMETER_MAPPING_TABLE,
@@ -390,6 +391,22 @@ def _rebuild_change_log_in_tx(
     connection.execute(CREATE_CHANGE_LOG_INDEX)
 
 
+def _rebuild_analysis_notes_in_tx(connection: sqlite3.Connection) -> None:
+    if not _table_exists(connection, "analysis_notes"):
+        connection.execute(CREATE_ANALYSIS_NOTES_TABLE)
+        return
+    connection.execute("ALTER TABLE analysis_notes RENAME TO analysis_notes_v1_old;")
+    connection.execute(CREATE_ANALYSIS_NOTES_TABLE)
+    connection.execute(
+        """
+        INSERT INTO analysis_notes (id, report_id, summary_text, model_name, created_at)
+        SELECT id, report_id, summary_text, model_name, created_at
+        FROM analysis_notes_v1_old;
+        """
+    )
+    connection.execute("DROP TABLE analysis_notes_v1_old;")
+
+
 def _rebuild_report_explanations_in_tx(connection: sqlite3.Connection) -> None:
     if not _table_exists(connection, "report_explanations"):
         connection.execute(CREATE_REPORT_EXPLANATIONS_TABLE)
@@ -461,6 +478,7 @@ def _migrate_v1_to_v2(
             _rebuild_results_in_tx(connection, mapping)
             _rebuild_test_profiles_in_tx(connection, mapping)
             _rebuild_change_log_in_tx(connection, mapping)
+            _rebuild_analysis_notes_in_tx(connection)
             _rebuild_report_explanations_in_tx(connection)
 
             fk_violations = connection.execute("PRAGMA foreign_key_check;").fetchall()

@@ -82,6 +82,7 @@ def test_task1_phase6_db_upgrades_to_report_explanations_and_preserves_data(
 
     # Seed legacy data before report_explanations exists (via raw SQL to simulate pre-6J-B DB).
     repo = ReportRepository(db_path)
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
     ing = _ingest("h_leg", "Report Date: 10/01/2026\nHemoglobin 14.0 g/dL 13.0-17.0\n")
     rid = repo.save_report(
         "u1",
@@ -144,6 +145,7 @@ def test_task2_structured_validation_rejects_corrupted_findings_and_blocks_persi
 ) -> None:
     """Incorrect value, unit, range, status, test_id, or historical comparison is rejected."""
     repo = ReportRepository(tmp_path / "val.db")
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
     ing1 = _ingest("h1", "Report Date: 10/01/2026\nRDW-SD H 47.0 fl 39.0-46.0\n")
     ing2 = _ingest("h2", "Report Date: 10/02/2026\nRDW-SD H 50.2 fl 39.0-46.0\n")
     repo.save_report(
@@ -246,6 +248,8 @@ def test_task3_persistence_idempotency_source_change_exclusion_deletion_and_isol
 ) -> None:
     """Verify same-fp+same-source idempotency, changed fp/source versioning, exclusion, and deletion."""
     repo = ReportRepository(tmp_path / "idem.db")
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
+    repo.create_user("u2", "u2@example.com", "User 2", "hash")
     ing = _ingest("h1", "Report Date: 10/01/2026\nRDW-SD H 50.2 fl 39.0-46.0\n")
     r1 = repo.save_report(
         "u1",
@@ -306,6 +310,7 @@ def test_task3_persistence_idempotency_source_change_exclusion_deletion_and_isol
 def test_task4_fingerprint_sensitivity_and_unrelated_isolation(tmp_path: Path) -> None:
     """Fingerprint changes on value/unit/range/status/history/derived changes and ignores unrelated fields."""
     repo = ReportRepository(tmp_path / "fp.db")
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
     ing = _ingest("h1", "Report Date: 10/01/2026\nRDW-SD H 50.2 fl 39.0-46.0\n")
     r1 = repo.save_report(
         "u1",

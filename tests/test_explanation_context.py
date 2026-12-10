@@ -126,6 +126,7 @@ def test_build_explanation_context_preserves_ranges_order_and_precomputed_values
 ) -> None:
     """Context preserves chronological order, historical ranges, and derived calculations."""
     repo = ReportRepository(tmp_path / "ctx.db")
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
     # Save later report first to verify chronological ordering by report_date.
     r_later = repo.save_report(
         "u1",
@@ -204,6 +205,7 @@ def test_build_explanation_context_excludes_unverified_and_excluded_reports(
 ) -> None:
     """Excluded reports and NEEDS_REVIEW results do not enter the context."""
     repo = ReportRepository(tmp_path / "filter.db")
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
     r1 = repo.save_report(
         "u1",
         _ingested("h1"),
@@ -250,6 +252,7 @@ def test_build_explanation_context_handles_missing_transitions_and_profile(
 ) -> None:
     """When derived memory has not been built, observations still load with empty transitions/None profile."""
     repo = ReportRepository(tmp_path / "no_derived.db")
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
     repo.save_report(
         "u1",
         _ingested("h1"),
@@ -270,6 +273,7 @@ def test_build_explanation_context_deduplicates_test_ids_preserving_order(
 ) -> None:
     """Duplicate test_ids are deduplicated while preserving input order."""
     repo = ReportRepository(tmp_path / "dedup_ids.db")
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
     repo.save_report(
         "u1",
         _ingested("h1"),
@@ -302,6 +306,7 @@ def test_build_explanation_context_preserves_distinct_canonical_units_per_observ
 ) -> None:
     """Observations with different unit_normalized values each keep their own unit."""
     repo = ReportRepository(tmp_path / "mixed_units.db")
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
     first = _result(value=100.0, unit="mg/dL", ref_low=70.0, ref_high=100.0)
     second = _result(value=5.5, unit="mmol/L", ref_low=3.9, ref_high=5.6).model_copy(
         update={"unit_normalized": "mmol/L"}

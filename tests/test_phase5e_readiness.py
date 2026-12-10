@@ -91,6 +91,8 @@ def test_task_a_concurrent_save_explanation_notes_is_idempotent(tmp_path: Path) 
     """Two simultaneous threads saving the same note produce one row and identical IDs."""
     db_path = tmp_path / "concurrent.db"
     repo = ReportRepository(db_path)
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
+    repo.create_user("u2", "u2@example.com", "User 2", "hash")
     r1 = repo.save_report(
         "u1",
         _ingested("h1"),
@@ -142,6 +144,7 @@ def test_task_b_fingerprint_isolation_and_auto_rebuild_safeguard(
 ) -> None:
     """Unrelated test changes do not stale Hemoglobin; auto-rebuild updates derived memory."""
     repo = ReportRepository(tmp_path / "stale.db")
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
     r1 = repo.save_report(
         "u1",
         _ingested("h1"),
@@ -191,6 +194,8 @@ def test_task_c_cross_user_report_ids_and_spoofed_json_rejected(tmp_path: Path) 
     """Mixing another user's report_id in report_ids or spoofing JSON user_id is blocked."""
     db_path = tmp_path / "auth.db"
     repo = ReportRepository(db_path)
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
+    repo.create_user("u2", "u2@example.com", "User 2", "hash")
     u1_r = repo.save_report(
         "u1",
         _ingested("h1"),
@@ -259,6 +264,8 @@ def test_task_d_corrupted_and_incomplete_json_rows_do_not_crash_retrieval(
     """Malformed or incomplete analysis_notes rows are skipped safely without hiding valid notes."""
     db_path = tmp_path / "corrupt.db"
     repo = ReportRepository(db_path)
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
+    repo.create_user("u2", "u2@example.com", "User 2", "hash")
     r1 = repo.save_report(
         "u1",
         _ingested("h1"),
@@ -318,6 +325,7 @@ def test_task_e_safety_and_overclaim_statements_are_blocked(
 ) -> None:
     """Unsupported diagnoses, causal claims, treatments, overclaims, and UNKNOWN-as-NORMAL block."""
     repo = ReportRepository(tmp_path / "safety.db")
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
     repo.save_report(
         "u1",
         _ingested("h1"),
@@ -358,6 +366,7 @@ def test_rebuild_user_memory_handles_unknown_only_verified_results(
 ) -> None:
     """rebuild_user_memory skips UNKNOWN-only tests without crashing explanation generation."""
     repo = ReportRepository(tmp_path / "unknown_only.db")
+    repo.create_user("u1", "u1@example.com", "User 1", "hash")
     report = repo.save_report(
         "u1",
         _ingested("h_unk"),
