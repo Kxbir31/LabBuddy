@@ -164,6 +164,13 @@ def _ensure_legacy_users_in_tx(connection: sqlite3.Connection) -> None:
         )
 
 
+def _column_names(connection: sqlite3.Connection, table_name: str) -> set[str]:
+    return {
+        row["name"]
+        for row in connection.execute(f"PRAGMA table_info({table_name});").fetchall()
+    }
+
+
 def _build_legacy_mappings_in_tx(
     connection: sqlite3.Connection,
 ) -> tuple[dict[str, str], list[str]]:
@@ -175,15 +182,16 @@ def _build_legacy_mappings_in_tx(
             "SELECT parameter_id FROM parameter_registry;"
         ).fetchall()
     }
+    id_col = "test_id" if "test_id" in _column_names(connection, "results") else "parameter_id"
     legacy_rows = connection.execute(
-        "SELECT DISTINCT test_id FROM results WHERE test_id IS NOT NULL ORDER BY test_id;"
+        f"SELECT DISTINCT {id_col} AS legacy_id FROM results WHERE {id_col} IS NOT NULL ORDER BY {id_col};"
     ).fetchall()
 
     mapping: dict[str, str] = {}
     unmapped: list[str] = []
 
     for row in legacy_rows:
-        legacy_id = row["test_id"]
+        legacy_id = row["legacy_id"]
         if legacy_id in registry_ids:
             mapping[legacy_id] = legacy_id
             connection.execute(
@@ -241,9 +249,10 @@ def _rebuild_results_in_tx(
     connection.execute("ALTER TABLE results RENAME TO results_v1_old;")
     connection.execute(CREATE_RESULTS_TABLE)
 
+    id_col = "test_id" if "test_id" in _column_names(connection, "results_v1_old") else "parameter_id"
     rows = connection.execute("SELECT * FROM results_v1_old ORDER BY id ASC;").fetchall()
     for row in rows:
-        legacy_tid = row["test_id"]
+        legacy_tid = row[id_col]
         mapped_pid = mapping.get(legacy_tid) if legacy_tid is not None else None
         parse_status = row["parse_status"]
         reasons = json.loads(row["review_reasons"])
@@ -309,9 +318,10 @@ def _rebuild_test_profiles_in_tx(
     connection.execute("ALTER TABLE test_profiles RENAME TO test_profiles_v1_old;")
     connection.execute(CREATE_TEST_PROFILES_TABLE)
 
+    id_col = "test_id" if "test_id" in _column_names(connection, "test_profiles_v1_old") else "parameter_id"
     rows = connection.execute("SELECT * FROM test_profiles_v1_old;").fetchall()
     for row in rows:
-        mapped_pid = mapping.get(row["test_id"])
+        mapped_pid = mapping.get(row[id_col])
         if mapped_pid is None:
             continue
         connection.execute(
@@ -349,6 +359,7 @@ def _rebuild_change_log_in_tx(
     connection.execute("ALTER TABLE change_log RENAME TO change_log_v1_old;")
     connection.execute(CREATE_CHANGE_LOG_TABLE)
 
+    id_col = "test_id" if "test_id" in _column_names(connection, "change_log_v1_old") else "parameter_id"
     rows = connection.execute(
         """
         SELECT cl.*, rp.user_id AS owner_user_id
@@ -358,7 +369,7 @@ def _rebuild_change_log_in_tx(
         """
     ).fetchall()
     for row in rows:
-        mapped_pid = mapping.get(row["test_id"])
+        mapped_pid = mapping.get(row[id_col])
         if mapped_pid is None:
             continue
         connection.execute(

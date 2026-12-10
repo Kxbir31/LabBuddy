@@ -165,7 +165,7 @@ def test_all_classification_transitions_preserve_complete_history(
 ) -> None:
     """Every LOW, HIGH, and NORMAL observation is preserved with its independent status."""
     repo = ReportRepository(tmp_path / "transitions.db")
-    repo.create_user("u1", "u1@example.com", "User 1", "hash")
+    repo.create_user("u_trans", "ut@example.com", "User Trans", "hash")
     base_date = datetime.date(2026, 8, 1)
     for idx, (val, status) in enumerate(sequence):
         repo.save_report(
@@ -202,7 +202,7 @@ def test_all_classification_transitions_preserve_complete_history(
 def test_out_of_order_same_date_absent_marker_units_and_ranges(tmp_path: Path) -> None:
     """Test out-of-order uploads, same-date retention, absent markers, units, zero prev, and ranges."""
     repo = ReportRepository(tmp_path / "edge.db")
-    repo.create_user("u1", "u1@example.com", "User 1", "hash")
+    repo.create_user("u_edge", "ue@example.com", "User Edge", "hash")
     # Upload Nov first, then Aug, then two reports on same Sep date.
     repo.save_report(
         "u_edge",

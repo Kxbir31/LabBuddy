@@ -313,13 +313,13 @@ def _insert_profile_row(connection: sqlite3.Connection, profile: TestProfile) ->
 
 
 def _insert_transition_row(
-    connection: sqlite3.Connection, user_id: str, transition: TransitionRecord
+    connection: sqlite3.Connection, transition: TransitionRecord
 ) -> None:
     """Execute INSERT_TRANSITION_SQL for a single TransitionRecord."""
     connection.execute(
         INSERT_TRANSITION_SQL,
         (
-            transition.user_id or user_id,
+            transition.user_id,
             transition.report_id,
             transition.previous_report_id,
             transition.parameter_id,
@@ -683,7 +683,9 @@ class ReportRepository:
                 for profile in profiles:
                     _insert_profile_row(connection, profile)
                 for transition in transitions:
-                    _insert_transition_row(connection, user_id, transition)
+                    if transition.user_id is None:
+                        transition = transition.model_copy(update={"user_id": user_id})
+                    _insert_transition_row(connection, transition)
         finally:
             connection.close()
 

@@ -224,7 +224,8 @@ def test_results_immutability_trigger(tmp_path: Path) -> None:
                 ("NEEDS_REVIEW", result_id),
             )
             conn.execute(
-                "UPDATE results SET test_id = ? WHERE id = ?", ("ALT_SGPT", result_id)
+                "UPDATE results SET parameter_id = ? WHERE id = ?",
+                ("ALT_SGPT", result_id),
             )
     finally:
         conn.close()
@@ -322,8 +323,8 @@ def test_delete_report_cascades_and_delete_all_user_data(tmp_path: Path) -> None
     try:
         with conn:
             conn.execute(
-                "INSERT INTO change_log (report_id, previous_report_id, test_id, label, current_status, created_at) "
-                "VALUES (?, NULL, 'CBC_HEMOGLOBIN', 'stable', 'NORMAL', '2026-05-01T00:00:00Z');",
+                "INSERT INTO change_log (user_id, report_id, previous_report_id, parameter_id, label, current_status, created_at) "
+                "VALUES ('u1', ?, NULL, 'CBC_HEMOGLOBIN', 'stable', 'NORMAL', '2026-05-01T00:00:00Z');",
                 (r1,),
             )
             conn.execute(
@@ -332,9 +333,9 @@ def test_delete_report_cascades_and_delete_all_user_data(tmp_path: Path) -> None
                 (r1,),
             )
             conn.execute(
-                "INSERT INTO test_profiles (user_id, test_id, times_seen, times_abnormal, current_status, streak_length, watch_state, updated_at) "
-                "VALUES ('u1', 'CBC_HEMOGLOBIN', 1, 0, 'NORMAL', 0, 'ok', '2026-05-01T00:00:00Z'), "
-                "('u2', 'CBC_HEMOGLOBIN', 1, 0, 'NORMAL', 0, 'ok', '2026-05-01T00:00:00Z');",
+                "INSERT INTO test_profiles (user_id, parameter_id, times_seen, times_abnormal, current_status, streak_length, watch_state, updated_at) "
+                "VALUES ('u1', 'CBC_HEMOGLOBIN', 1, 0, 'NORMAL', 0, 'normal', '2026-05-01T00:00:00Z'), "
+                "('u2', 'CBC_HEMOGLOBIN', 1, 0, 'NORMAL', 0, 'normal', '2026-05-01T00:00:00Z');",
             )
     finally:
         conn.close()

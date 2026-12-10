@@ -135,7 +135,7 @@ def test_report_retrieval_handles_unknown_excluded_deleted_multiple_and_empty(
             ),
             ParsedResult(
                 original_name="Total Cholesterol",
-                test_id="LIPID_TOTAL_CHOLESTEROL",
+                test_id="CHOLESTEROL_TOTAL",
                 canonical_name="Total Cholesterol",
                 value=195.0,
                 value_text="195.0",

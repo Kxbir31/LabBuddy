@@ -168,7 +168,7 @@ def test_patient_oriented_abnormal_sections_and_safe_fallback(
         results=[
             _pr("CBC_RDW_SD", "RDW-SD", 50.2, "fL", "fl", 39.0, 46.0, ResultStatus.HIGH),
             _pr("CBC_HEMOGLOBIN", "Hemoglobin", 11.5, "g/dL", "g/dl", 13.0, 17.0, ResultStatus.LOW),
-            _pr("LIPID_TOTAL_CHOLESTEROL", "Total Cholesterol", 195.0, "mg/dL", "mg/dl", None, None, ResultStatus.UNKNOWN),
+            _pr("CHOLESTEROL_TOTAL", "Total Cholesterol", 195.0, "mg/dL", "mg/dl", None, None, ResultStatus.UNKNOWN),
         ],
         unparsed_rows=[],
     )
@@ -181,7 +181,7 @@ def test_patient_oriented_abnormal_sections_and_safe_fallback(
             "findings": [
                 {"test_id": "CBC_RDW_SD", "narrative": "RDW-SD was 50.2 fL on 2026-01-10 (reference range 39.0 - 46.0 fL)."},
                 {"test_id": "CBC_HEMOGLOBIN", "narrative": "Hemoglobin was 11.5 g/dL on 2026-01-10 (reference range 13.0 - 17.0 g/dL)."},
-                {"test_id": "LIPID_TOTAL_CHOLESTEROL", "narrative": "Total Cholesterol was 195.0 mg/dL on 2026-01-10; no reference range was provided."},
+                {"test_id": "CHOLESTEROL_TOTAL", "narrative": "Total Cholesterol was 195.0 mg/dL on 2026-01-10; no reference range was provided."},
             ]
         }
 

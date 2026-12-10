@@ -35,7 +35,7 @@ from services.schemas import IngestedReport, ReportMetadata
 def _make_11_test_cbc_context(tmp_path: Path) -> ReportExplanationContext:
     """Create the 11-test CBC context with RDW-SD HIGH and 10 NORMAL tests."""
     repo = ReportRepository(tmp_path / "cbc_11.db")
-    repo.create_user("u1", "u1@example.com", "User 1", "hash")
+    repo.create_user("test_user", "tu@example.com", "Test User", "hash")
     ing = IngestedReport(
         file_name="cbc_11.pdf",
         file_hash="sha_cbc_11",
@@ -158,6 +158,7 @@ def test_deterministic_fallback_enriched_and_no_raw_warnings_in_patient_ui(
     """Fallback uses curated knowledge, formats rich sections, and hides raw validator strings."""
     repo = ReportRepository(tmp_path / "labbuddy_6jd.db")
     repo.create_user("u1", "u1@example.com", "User 1", "hash")
+    repo.create_user("test_user", "tu@example.com", "Test User", "hash")
     ing = IngestedReport(
         file_name="cbc_rdw_sd.pdf",
         file_hash="sha_6jd_1",

@@ -116,7 +116,7 @@ def test_context_construction_and_rdw_sd_h_and_eligibility_edge_cases(
             results=[
                 ParsedResult(
                     original_name="Total Cholesterol",
-                    test_id="LIPID_TOTAL_CHOLESTEROL",
+                    test_id="CHOLESTEROL_TOTAL",
                     canonical_name="Total Cholesterol",
                     value=195.0,
                     value_text="195.0",
