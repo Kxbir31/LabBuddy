@@ -4,7 +4,7 @@ import json
 import re
 from pathlib import Path
 
-from pydantic import BaseModel
+from pydantic import AliasChoices, BaseModel, Field
 
 DEFAULT_CATALOG_PATH = (
     Path(__file__).resolve().parent.parent / "config" / "test_catalog.json"
@@ -32,7 +32,9 @@ class UnitMatch(BaseModel):
 class CatalogEntry(BaseModel):
     """Single canonical lab test definition in the catalog."""
 
-    test_id: str
+    parameter_id: str = Field(
+        validation_alias=AliasChoices("parameter_id", "test_id")
+    )
     canonical_name: str
     category: str
     aliases: list[str]
@@ -40,6 +42,10 @@ class CatalogEntry(BaseModel):
     unit_aliases: list[UnitAlias]
     plausible_min: float
     plausible_max: float
+
+    @property
+    def test_id(self) -> str:
+        return self.parameter_id
 
 
 class CatalogFile(BaseModel):
@@ -59,9 +65,9 @@ def load_catalog(path: Path | None = None) -> list[CatalogEntry]:
 
     seen_ids: set[str] = set()
     for entry in entries:
-        if entry.test_id in seen_ids:
-            raise ValueError(f"Duplicate test_id in catalog: {entry.test_id}")
-        seen_ids.add(entry.test_id)
+        if entry.parameter_id in seen_ids:
+            raise ValueError(f"Duplicate parameter_id in catalog: {entry.parameter_id}")
+        seen_ids.add(entry.parameter_id)
     return entries
 
 

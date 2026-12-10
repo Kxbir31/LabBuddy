@@ -3,7 +3,9 @@
 import datetime
 from enum import StrEnum
 
-from pydantic import BaseModel
+from typing import Any
+
+from pydantic import AliasChoices, BaseModel, Field
 
 from services.result_schemas import (
     ExtractionMethod,
@@ -33,6 +35,8 @@ class StoredReport(BaseModel):
     lab_name: str | None
     page_count: int
     uploaded_at: datetime.datetime
+    processing_status: str = "processed"
+    extraction_metadata: dict[str, Any] = Field(default_factory=dict)
     is_excluded: bool
 
 
@@ -42,7 +46,9 @@ class StoredResult(BaseModel):
     id: int
     report_id: int
     original_name: str
-    test_id: str | None
+    parameter_id: str | None = Field(
+        default=None, validation_alias=AliasChoices("parameter_id", "test_id")
+    )
     canonical_name: str | None
     value: float | None
     value_text: str
@@ -62,20 +68,27 @@ class StoredResult(BaseModel):
     is_lab_critical: bool
     parse_status: ParseStatus
     review_reasons: list[str]
+    extraction_confidence: float | None = None
     source_page: int
     source_position: int
     source_method: ExtractionMethod
     source_raw_text: str
 
+    @property
+    def test_id(self) -> str | None:
+        return self.parameter_id
+
 
 class HistoryPoint(BaseModel):
-    """Single chronological observation of a test across reports."""
+    """Single chronological observation of a parameter across reports."""
 
     report_id: int
     report_date: datetime.date
     lab_name: str | None
     result_id: int
-    test_id: str | None = None
+    parameter_id: str | None = Field(
+        default=None, validation_alias=AliasChoices("parameter_id", "test_id")
+    )
     original_name: str
     value: float | None
     value_canonical: float | None
@@ -95,13 +108,20 @@ class HistoryPoint(BaseModel):
     file_name: str | None = None
     date_source: DateSource | None = None
 
+    @property
+    def test_id(self) -> str | None:
+        return self.parameter_id
+
 
 class TransitionRecord(BaseModel):
     """Derived transition between two consecutive comparable observations."""
 
+    user_id: str | None = None
     report_id: int
     previous_report_id: int
-    test_id: str
+    parameter_id: str = Field(
+        validation_alias=AliasChoices("parameter_id", "test_id")
+    )
     label: str
     previous_status: ResultStatus
     current_status: ResultStatus
@@ -112,12 +132,18 @@ class TransitionRecord(BaseModel):
     range_differs: bool
     created_at: datetime.datetime
 
+    @property
+    def test_id(self) -> str:
+        return self.parameter_id
+
 
 class TestProfile(BaseModel):
-    """Derived longitudinal summary profile for one (user_id, test_id)."""
+    """Derived longitudinal summary profile for one (user_id, parameter_id)."""
 
     user_id: str
-    test_id: str
+    parameter_id: str = Field(
+        validation_alias=AliasChoices("parameter_id", "test_id")
+    )
     times_seen: int
     times_abnormal: int
     baseline_value_canonical: float | None
@@ -128,6 +154,58 @@ class TestProfile(BaseModel):
     last_report_id: int | None
     watch_state: str
     updated_at: datetime.datetime
+
+    @property
+    def test_id(self) -> str:
+        return self.parameter_id
+
+
+class ParameterRegistryEntry(BaseModel):
+    """Canonical laboratory parameter stored in SQLite parameter_registry."""
+
+    parameter_id: str
+    canonical_name: str
+    display_name: str
+    category: str
+    canonical_unit: str
+    plausible_min: float | None = None
+    plausible_max: float | None = None
+    is_active: bool = True
+    registry_version: str = "1.0"
+    parameter_metadata: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime.datetime | None = None
+    updated_at: datetime.datetime | None = None
+
+
+class ParameterAliasEntry(BaseModel):
+    """Normalized alias mapping to a canonical parameter_id."""
+
+    id: int | None = None
+    parameter_id: str
+    alias_raw: str
+    alias_normalized: str
+
+
+class UnitConversionEntry(BaseModel):
+    """Parameter-specific unit conversion toward canonical_unit."""
+
+    id: int | None = None
+    parameter_id: str
+    unit_raw: str
+    unit_normalized_key: str
+    scale_factor: float
+    offset_value: float = 0.0
+
+
+class LegacyParameterMappingEntry(BaseModel):
+    """Audit record for v1 test_id -> v2 parameter_id migration."""
+
+    legacy_test_id: str
+    canonical_parameter_id: str | None = None
+    mapping_status: str
+    mapping_source: str
+    review_metadata: dict[str, Any] = Field(default_factory=dict)
+    migrated_at: datetime.datetime
 
 
 class StoredExplanationNote(BaseModel):
