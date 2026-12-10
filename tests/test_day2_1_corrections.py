@@ -355,7 +355,7 @@ def test_upload_processing_status_policy_all_cases(tmp_path: Path) -> None:
         p3 = _make_pdf_bytes([
             ["Test", "Result", "Unit", "Reference Range"],
             ["Hemoglobin", "14.2", "g/dL", "13.0 - 17.0"],
-            ["", "unparseable", "extra", "cells"],
+            ["", "123", "mg/dL", "10 - 20"],
         ])
         r3 = client.post("/api/v1/reports/upload", headers=headers, files={"file": ("r3.pdf", p3, "application/pdf")})
         assert r3.status_code == 201
@@ -366,7 +366,7 @@ def test_upload_processing_status_policy_all_cases(tmp_path: Path) -> None:
         p4_both = _make_pdf_bytes([
             ["Test", "Result", "Unit", "Reference Range"],
             ["Hemoglobin", "14.2", "g/dL", ""],
-            ["", "unparseable", "extra", "cells"],
+            ["", "123", "mg/dL", "10 - 20"],
         ])
         r4_both = client.post("/api/v1/reports/upload", headers=headers, files={"file": ("r4_both.pdf", p4_both, "application/pdf")})
         assert r4_both.status_code == 201

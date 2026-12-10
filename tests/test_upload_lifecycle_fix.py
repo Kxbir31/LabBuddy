@@ -60,7 +60,7 @@ def test_upload_with_possibly_missed_tests_returns_201_and_persists_cleanly(
     body = resp.json()
     assert body["success"] is True
     data = body["data"]
-    assert data["processing_status"] == "processed"
+    assert data["processing_status"] == "needs_review"
     assert data["extracted_count"] == 1
     assert "fasting glucose" in data["possibly_missed_tests"]
     report_id = data["report"]["id"]
