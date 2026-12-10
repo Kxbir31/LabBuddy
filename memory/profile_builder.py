@@ -10,9 +10,9 @@ USABLE_STATUSES = frozenset({ResultStatus.LOW, ResultStatus.HIGH, ResultStatus.N
 
 
 def _filter_usable_history(
-    test_id: str, history: list[HistoryPoint]
+    parameter_id: str, history: list[HistoryPoint]
 ) -> list[HistoryPoint]:
-    """Keep only verified, non-excluded observations matching test_id with canonical data.
+    """Keep only verified, non-excluded observations matching parameter_id with canonical data.
 
     Observations missing `value_canonical` or `unit_normalized` are excluded
     so `times_seen`, `times_abnormal`, `baseline_value_canonical`, and streaks
@@ -21,7 +21,7 @@ def _filter_usable_history(
     return [
         point
         for point in history
-        if point.test_id == test_id
+        if point.parameter_id == parameter_id
         and not point.is_excluded
         and point.parse_status == ParseStatus.VERIFIED
         and point.unit_normalized is not None
@@ -53,12 +53,14 @@ def _determine_watch_state(latest: HistoryPoint, streak_length: int) -> str:
 
 
 def build_test_profile(
-    user_id: str, test_id: str, history: list[HistoryPoint]
+    user_id: str, parameter_id: str, history: list[HistoryPoint]
 ) -> TestProfile:
-    """Build a TestProfile from verified chronological history for test_id."""
-    usable = _filter_usable_history(test_id, history)
+    """Build a TestProfile from verified chronological history for parameter_id."""
+    usable = _filter_usable_history(parameter_id, history)
     if not usable:
-        raise ValueError(f"Cannot build test profile for {test_id}: history is empty.")
+        raise ValueError(
+            f"Cannot build test profile for {parameter_id}: history is empty."
+        )
 
     abnormal_points = [point for point in usable if point.status in ABNORMAL_STATUSES]
     streak_length = _compute_streak_length(usable)
@@ -66,7 +68,7 @@ def build_test_profile(
 
     return TestProfile(
         user_id=user_id,
-        test_id=test_id,
+        parameter_id=parameter_id,
         times_seen=len(usable),
         times_abnormal=len(abnormal_points),
         baseline_value_canonical=usable[0].value_canonical,

@@ -113,6 +113,22 @@ class ReportAppService:
                     "Please provide report_date (YYYY-MM-DD)."
                 )
 
+            has_needs_review = any(
+                r.parse_status.value == "NEEDS_REVIEW" for r in outcome.results
+            )
+            processing_status = "needs_review" if has_needs_review else "processed"
+            extraction_metadata = {
+                "extracted_count": len(outcome.results),
+                "unparsed_row_count": len(outcome.unparsed_rows),
+                "unparsed_rows": [
+                    row.model_dump(mode="json") for row in outcome.unparsed_rows
+                ],
+                "possibly_missed_tests": [
+                    hint.model_dump(mode="json")
+                    for hint in outcome.possibly_missed_tests
+                ],
+            }
+
             try:
                 report_id = self.repository.save_report(
                     user_id=user_id,
@@ -120,6 +136,8 @@ class ReportAppService:
                     outcome=outcome,
                     report_date=resolved_date,
                     date_source=date_source,
+                    processing_status=processing_status,
+                    extraction_metadata=extraction_metadata,
                 )
             except DuplicateReportError as exc:
                 raise ConflictError(str(exc)) from exc
@@ -142,7 +160,7 @@ class ReportAppService:
             summary = self._to_report_summary(stored)
             return ReportUploadData(
                 report=summary,
-                processing_status="processed",
+                processing_status=stored.processing_status,
                 extracted_count=len(outcome.results),
                 unparsed_row_count=len(outcome.unparsed_rows),
                 possibly_missed_tests=[

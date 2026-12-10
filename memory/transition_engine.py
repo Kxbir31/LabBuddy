@@ -40,7 +40,7 @@ def build_transition(
         return None
 
     label = TRANSITION_LABELS.get((previous.status, current.status))
-    if label is None or current.test_id is None:
+    if label is None or current.parameter_id is None:
         return None
 
     absolute_change, percent_change = _compute_numeric_changes(
@@ -49,7 +49,7 @@ def build_transition(
     return TransitionRecord(
         report_id=current.report_id,
         previous_report_id=previous.report_id,
-        test_id=current.test_id,
+        parameter_id=current.parameter_id,
         label=label,
         previous_status=previous.status,
         current_status=current.status,

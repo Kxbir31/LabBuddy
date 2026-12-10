@@ -20,7 +20,7 @@ def _is_eligible_point(point: HistoryPoint) -> bool:
         return False
     if point.parse_status != ParseStatus.VERIFIED:
         return False
-    if point.test_id is None or point.unit_normalized is None:
+    if point.parameter_id is None or point.unit_normalized is None:
         return False
     if point.value_canonical is None:
         return False
@@ -31,7 +31,7 @@ def are_results_comparable(previous: HistoryPoint, current: HistoryPoint) -> boo
     """Return True only when two observations can be validly compared."""
     if not _is_eligible_point(previous) or not _is_eligible_point(current):
         return False
-    if previous.test_id != current.test_id:
+    if previous.parameter_id != current.parameter_id:
         return False
     return previous.unit_normalized == current.unit_normalized
 
