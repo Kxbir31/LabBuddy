@@ -184,8 +184,8 @@ def test_report_retrieval_handles_unknown_excluded_deleted_multiple_and_empty(
     assert repo.get_test_profile("u1", "LIPID_TOTAL_CHOLESTEROL") is None
     verified = repo.get_verified_results_for_report("u1", r1)
     ids = {r.test_id for r in verified}
-    assert ids == {"CBC_HEMOGLOBIN", "LIPID_TOTAL_CHOLESTEROL"}
-    chol = next(r for r in verified if r.test_id == "LIPID_TOTAL_CHOLESTEROL")
+    assert ids == {"CBC_HEMOGLOBIN", "CHOLESTEROL_TOTAL"}
+    chol = next(r for r in verified if r.test_id == "CHOLESTEROL_TOTAL")
     assert chol.status == ResultStatus.UNKNOWN
 
     # Empty report returns [].

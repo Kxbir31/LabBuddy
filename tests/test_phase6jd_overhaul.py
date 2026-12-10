@@ -157,8 +157,7 @@ def test_deterministic_fallback_enriched_and_no_raw_warnings_in_patient_ui(
 ) -> None:
     """Fallback uses curated knowledge, formats rich sections, and hides raw validator strings."""
     repo = ReportRepository(tmp_path / "labbuddy_6jd.db")
-    repo.create_user("u1", "u1@example.com", "User 1", "hash")
-    repo.create_user("test_user", "tu@example.com", "Test User", "hash")
+    repo.create_user("user_6jd", "u6jd@example.com", "User 6JD", "hash")
     ing = IngestedReport(
         file_name="cbc_rdw_sd.pdf",
         file_hash="sha_6jd_1",
