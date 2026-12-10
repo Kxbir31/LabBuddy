@@ -9,7 +9,7 @@ from agents.explanation_schemas import (
 )
 from database.models import HistoryPoint, TestProfile, TransitionRecord
 from database.repository import ReportRepository
-from services.test_catalog import CatalogEntry, load_catalog
+from services.test_catalog import CatalogEntry
 
 
 def _to_observation_context(point: HistoryPoint) -> ObservationContext:
@@ -145,7 +145,11 @@ def build_explanation_context(
     ingestion, exclusion, or deletion; derived tables do not store a freshness
     watermark, so stale derived memory cannot be detected automatically here.
     """
-    active_catalog = catalog if catalog is not None else load_catalog()
+    active_catalog = (
+        catalog
+        if catalog is not None
+        else repository.get_active_catalog_entries(active_only=False)
+    )
     catalog_by_id = {entry.test_id: entry for entry in active_catalog}
     raw_ids = (
         test_ids if test_ids is not None else repository.get_user_test_ids(user_id)
