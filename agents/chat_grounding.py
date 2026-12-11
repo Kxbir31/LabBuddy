@@ -18,7 +18,6 @@ from agents.narrative_claim_extractor import (
     UNIT_PATTERN,
     extract_finding_claims,
 )
-from agents.narrative_claim_schemas import TrendDirection
 from services.range_parser import parse_reference_range
 from services.report_metadata import parse_date_text
 from services.result_schemas import ParsedRange, RangeType, ResultStatus
@@ -60,9 +59,9 @@ COUNT_CONTEXT_PATTERN = re.compile(
 )
 
 DIRECTION_MAP = {
-    TrendDirection.INCREASED: "increased",
-    TrendDirection.DECREASED: "decreased",
-    TrendDirection.UNCHANGED: "unchanged",
+    "increased": "increased",
+    "decreased": "decreased",
+    "stable": "unchanged",
 }
 
 EXACT_TOLERANCE = Decimal("0.01")
@@ -83,6 +82,7 @@ class ObservationFact:
 
     values: list[Decimal] = field(default_factory=list)
     units: set[str] = field(default_factory=set)
+    display_unit: str = ""
     report_date: datetime.date | None = None
     status: ResultStatus | None = None
     parsed_range: ParsedRange | None = None
@@ -138,6 +138,8 @@ def _add_observation_fact(
     for key in ("unit", "unit_normalized", "canonical_unit", "latest_unit"):
         u = obs.get(key)
         if isinstance(u, str) and u.strip():
+            if not fact.display_unit and key in ("unit_normalized", "canonical_unit", "latest_unit", "unit"):
+                fact.display_unit = u.strip()
             norm_u = normalize_unit_key(u)
             if norm_u:
                 fact.units.add(norm_u)
@@ -661,7 +663,7 @@ def _build_deterministic_fallback(
             continue
         latest = ev.observations[-1]
         val_str = str(latest.values[0]) if latest.values else "N/A"
-        unit_str = next(iter(latest.units), "")
+        unit_str = latest.display_unit or next(iter(latest.units), "")
         date_str = latest.report_date.isoformat() if latest.report_date else "unknown date"
         status_str = latest.status.value if latest.status else "UNKNOWN"
         lines.append(

@@ -15,8 +15,9 @@ from google.adk.models.llm_request import LlmRequest
 from google.adk.models.llm_response import LlmResponse
 from google.genai import types
 
+from google.adk.sessions.sqlite_session_service import SqliteSessionService
+
 from agents.chat_grounding import validate_chat_response
-from agents.chat_session_service import SqliteAdkSessionService
 from agents.longitudinal_chat_agent import (
     CHAT_APP_NAME,
     ChatAgentConfigurationError,
@@ -359,14 +360,15 @@ def test_chat_api_persistence_multiturn_and_cross_user_isolation(tmp_path: Path)
         )
         assert client.delete(f"/api/v1/chat/sessions/{sid}", headers=h2).status_code == 404
 
-        # Session survives restart (new SqliteAdkSessionService instance on same DB)
-        restarted_ss = SqliteAdkSessionService(app.state.chat_session_service.db_path)
+        # Session survives restart (new SqliteSessionService instance on same DB)
+        restarted_ss = SqliteSessionService(str(app.state.chat_session_db_path))
         import asyncio
         loaded = asyncio.run(
             restarted_ss.get_session(app_name=CHAT_APP_NAME, user_id=u1_id, session_id=sid)
         )
         assert loaded is not None
         assert len(loaded.events) >= 4
+        asyncio.run(restarted_ss.close())
 
         # Deleting session removes chat but preserves all lab reports
         assert client.delete(f"/api/v1/chat/sessions/{sid}", headers=h1).status_code == 200
@@ -438,7 +440,7 @@ def test_live_groq_conversational_turn(tmp_path: Path) -> None:
 
     repo = ReportRepository(tmp_path / "live_chat.db")
     _seed_user_with_hb(repo, "u_live")
-    ss = SqliteAdkSessionService(tmp_path / "live_sessions.db")
+    ss = SqliteSessionService(str(tmp_path / "live_sessions.db"))
     svc = LongitudinalChatService(
         repository=repo,
         session_service=ss,

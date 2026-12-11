@@ -7,7 +7,10 @@ from collections.abc import Callable
 from typing import Any
 
 from google.adk.agents import LlmAgent
+from google.adk.errors._stale_session_error import StaleSessionError
+from google.adk.events import Event, EventActions
 from google.adk.sessions import BaseSessionService, Session
+from google.adk.sessions.base_session_service import GetSessionConfig
 
 from agents.chat_grounding import validate_chat_response
 from agents.longitudinal_chat_agent import (
@@ -22,7 +25,12 @@ from api.schemas.chat import (
     ChatSessionSummary,
     ToolProvenanceItem,
 )
-from app.exceptions import ProcessingError, ResourceNotFoundError, ValidationAppError
+from app.exceptions import (
+    ConflictError,
+    ProcessingError,
+    ResourceNotFoundError,
+    ValidationAppError,
+)
 from config.settings import Settings
 from database.repository import ReportRepository
 from memory.query_service import LongitudinalQueryService
@@ -33,6 +41,9 @@ logger = logging.getLogger(__name__)
 
 def _extract_messages(session: Session) -> list[ChatMessageItem]:
     """Extract user and final assistant text messages from ADK session events."""
+    overrides = session.state.get("safe_overrides", {})
+    if not isinstance(overrides, dict):
+        overrides = {}
     items: list[ChatMessageItem] = []
     for ev in session.events:
         if not ev.content or not ev.content.parts:
@@ -47,13 +58,16 @@ def _extract_messages(session: Session) -> list[ChatMessageItem]:
         ]
         if not texts:
             continue
+        content = "\n".join(texts)
+        if role == "model" and ev.id in overrides:
+            content = str(overrides[ev.id])
         ts = datetime.datetime.fromtimestamp(
             ev.timestamp or session.last_update_time, tz=datetime.timezone.utc
         )
         items.append(
             ChatMessageItem(
                 role="assistant" if role == "model" else "user",
-                content="\n".join(texts),
+                content=content,
                 timestamp=ts,
             )
         )
@@ -122,13 +136,24 @@ class LongitudinalChatService:
         return summaries
 
     async def get_session_history(
-        self, user_id: str, session_id: str
+        self,
+        user_id: str,
+        session_id: str,
+        num_recent_events: int | None = None,
     ) -> ChatSessionDetailData:
         """Return conversation history for an owned session, or raise 404."""
+        if num_recent_events is not None and num_recent_events < 0:
+            raise ValidationAppError("num_recent_events cannot be negative.")
+        config = (
+            GetSessionConfig(num_recent_events=num_recent_events)
+            if num_recent_events is not None
+            else None
+        )
         session = await self.session_service.get_session(
             app_name=CHAT_APP_NAME,
             user_id=user_id,
             session_id=session_id,
+            config=config,
         )
         if session is None:
             raise ResourceNotFoundError(f"Chat session '{session_id}' not found.")
@@ -186,6 +211,10 @@ class LongitudinalChatService:
             raise ProcessingError(
                 "Conversational assistant is not configured (missing model API key)."
             ) from exc
+        except StaleSessionError as exc:
+            raise ConflictError(
+                "Conversation was updated by another request; please retry your message."
+            ) from exc
         except asyncio.TimeoutError as exc:
             raise ProcessingError(
                 "Conversational request timed out. Your prior messages remain saved."
@@ -201,12 +230,45 @@ class LongitudinalChatService:
             ) from exc
 
         if not raw_reply:
-            raw_reply = (
-                "I could not generate a response from the retrieved records. "
-                "Please rephrase your question or specify a parameter name."
+            raise ProcessingError(
+                "The assistant returned an empty response. Your prior messages remain saved."
             )
 
-        grounding = validate_chat_response(raw_reply, tool_trace)
+        registry_entries = self.repository.get_active_catalog_entries(active_only=False)
+        grounding = validate_chat_response(
+            raw_reply,
+            tool_trace,
+            user_message=cleaned,
+            registry_entries=registry_entries,
+        )
+
+        if grounding.status == "WARNING":
+            refreshed = await self.session_service.get_session(
+                app_name=CHAT_APP_NAME,
+                user_id=user_id,
+                session_id=session_id,
+            )
+            if refreshed is not None and refreshed.events:
+                last_model_ev = next(
+                    (
+                        ev
+                        for ev in reversed(refreshed.events)
+                        if ev.content and ev.content.role == "model"
+                    ),
+                    None,
+                )
+                if last_model_ev is not None:
+                    overrides = dict(refreshed.state.get("safe_overrides", {}))
+                    overrides[last_model_ev.id] = grounding.safe_response
+                    await self.session_service.append_event(
+                        refreshed,
+                        Event(
+                            author="system",
+                            actions=EventActions(
+                                state_delta={"safe_overrides": overrides}
+                            ),
+                        ),
+                    )
 
         limitations: list[str] = []
         for entry in tool_trace:
