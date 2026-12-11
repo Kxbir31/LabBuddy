@@ -6,7 +6,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from agents.narrative_claim_extractor import extract_safety_claims
+from agents.explanation_schemas import ExplanationFinding
+from agents.narrative_claim_extractor import extract_finding_claims
 
 NUMBER_PATTERN = re.compile(r"(?<![A-Za-z0-9_])([+-]?\d+(?:\.\d+)?)(\s*%)?")
 ISO_DATE_PATTERN = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
@@ -80,7 +81,9 @@ def validate_chat_response(
     warnings: list[str] = []
 
     # 1. Medical safety boundaries (reuse narrative_claim_extractor).
-    safety_claims = extract_safety_claims(response_text)
+    safety_claims = extract_finding_claims(
+        ExplanationFinding(test_id="CHAT", narrative=response_text)
+    ).safety_claims
     if safety_claims:
         warnings.append(
             "Response contained disallowed diagnostic or prescriptive phrasing and was replaced with a safe factual summary."
