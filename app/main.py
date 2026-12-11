@@ -1,5 +1,6 @@
 """FastAPI application entry point and factory for LabBuddy."""
 
+from contextlib import asynccontextmanager
 import hashlib
 import logging
 from pathlib import Path
@@ -8,8 +9,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from google.adk.sessions.sqlite_session_service import SqliteSessionService
 
-from agents.chat_session_service import SqliteAdkSessionService
 from api.routes.analytics import router as analytics_router
 from api.routes.auth import router as auth_router
 from api.routes.chat import router as chat_router
@@ -41,15 +42,23 @@ def create_app(app_settings: AppSettings | None = None) -> FastAPI:
     # Ensure database schema exists once at startup and share repository instance.
     repository = ReportRepository(Path(settings.database_path))
     chat_session_db = Path(settings.database_path).with_name("labbuddy_chat_sessions.db")
-    chat_session_service = SqliteAdkSessionService(chat_session_db)
+    chat_session_db.parent.mkdir(parents=True, exist_ok=True)
+    chat_session_service = SqliteSessionService(db_path=str(chat_session_db))
+
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI):
+        yield
+        await chat_session_service.close()
 
     app = FastAPI(
         title=settings.app_name,
         version=settings.app_version,
         docs_url="/api/docs",
         redoc_url="/api/redoc",
+        lifespan=_lifespan,
     )
     app.state.repository = repository
+    app.state.chat_session_db_path = chat_session_db
     app.state.chat_session_service = chat_session_service
     app.state.auth_rate_limiter = AuthRateLimiter(
         max_attempts=settings.auth_rate_limit_max_attempts,
