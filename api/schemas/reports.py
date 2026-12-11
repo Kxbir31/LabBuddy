@@ -110,3 +110,117 @@ class ReportExcludeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     excluded: bool
+
+
+class RegistryParameterOption(BaseModel):
+    """Selectable canonical parameter option from SQLite parameter_registry."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    parameter_id: str
+    canonical_name: str
+    category: str
+    canonical_unit: str
+    aliases: list[str] = Field(default_factory=list)
+    supported_units: list[str] = Field(default_factory=list)
+
+
+class ReviewQueueItemView(BaseModel):
+    """Unresolved result item presented in the human-review queue."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    report_id: int
+    report_date: datetime.date
+    file_name: str
+    lab_name: str | None = None
+    processing_status: str
+    result_id: int
+    original_name: str
+    parameter_id: str | None = None
+    canonical_name: str | None = None
+    value: float | None = None
+    value_text: str
+    unit: str
+    ref_original_text: str
+    status: ResultStatus
+    lab_flag: str
+    parse_status: ParseStatus
+    review_reasons: list[str] = Field(default_factory=list)
+    source_page: int
+    source_position: int
+    source_method: str
+    source_raw_text: str
+    can_confirm_parameter: bool
+    suggested_parameters: list[RegistryParameterOption] = Field(default_factory=list)
+
+
+class ReviewQueueData(BaseModel):
+    """Paginated review queue with report and mappable counts."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[ReviewQueueItemView]
+    pagination: PaginationMeta
+    reports_needing_review: int
+    mappable_count: int
+
+
+class ResultReviewEventView(BaseModel):
+    """Audit event view for a completed parameter confirmation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: int
+    result_id: int
+    report_id: int
+    previous_parameter_id: str | None = None
+    new_parameter_id: str
+    previous_parse_status: ParseStatus
+    new_parse_status: ParseStatus
+    previous_review_reasons: list[str] = Field(default_factory=list)
+    new_review_reasons: list[str] = Field(default_factory=list)
+    reviewer_note: str = ""
+    reviewed_at: datetime.datetime
+
+
+class UnparsedRowItem(BaseModel):
+    """Unparsed PDF row preserved in report extraction metadata."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    page_number: int
+    position: int
+    method: str
+    raw_text: str
+
+
+class ReportReviewDetailData(BaseModel):
+    """Report-scoped review view including items, unparsed rows, and audit history."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    report: ReportSummaryItem
+    processing_status: str
+    items: list[ReviewQueueItemView]
+    unparsed_rows: list[UnparsedRowItem] = Field(default_factory=list)
+    review_events: list[ResultReviewEventView] = Field(default_factory=list)
+
+
+class ConfirmParameterRequest(BaseModel):
+    """Request body for confirming a canonical parameter_id for a result."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    parameter_id: str = Field(min_length=1, max_length=128)
+    reviewer_note: str = Field(default="", max_length=500)
+
+
+class ConfirmParameterResponseData(BaseModel):
+    """Response payload after confirming a parameter mapping."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    result: LabResultViewerItem
+    review_event: ResultReviewEventView
+    processing_status: str

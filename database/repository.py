@@ -1437,6 +1437,402 @@ class ReportRepository:
         finally:
             connection.close()
 
+    # --- Day 3A: Human Review & Parameter Resolution ---
+
+    def get_review_queue(
+        self,
+        user_id: str,
+        report_id: int | None = None,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> tuple[list[ReviewQueueItem], int, int, int]:
+        """Return (items, total_items, reports_needing_review, mappable_items) for user_id."""
+        connection = open_connection(self.db_path)
+        try:
+            where_clauses = ["rp.user_id = ?", "rs.parse_status = 'NEEDS_REVIEW'"]
+            params: list[Any] = [user_id]
+            if report_id is not None:
+                where_clauses.append("rp.id = ?")
+                params.append(report_id)
+            where_sql = " AND ".join(where_clauses)
+
+            rows = connection.execute(
+                f"""
+                SELECT
+                    rp.id AS report_id, rp.report_date, rp.file_name, rp.lab_name,
+                    rp.processing_status,
+                    rs.id AS result_id, rs.original_name, rs.parameter_id, rs.canonical_name,
+                    rs.value, rs.value_text, rs.unit, rs.ref_original_text,
+                    rs.status, rs.lab_flag, rs.parse_status, rs.review_reasons,
+                    rs.source_page, rs.source_position, rs.source_method, rs.source_raw_text
+                FROM results rs
+                JOIN reports rp ON rp.id = rs.report_id
+                WHERE {where_sql}
+                ORDER BY rp.report_date DESC, rp.id DESC, rs.source_page ASC, rs.source_position ASC;
+                """,
+                tuple(params),
+            ).fetchall()
+
+            all_items: list[ReviewQueueItem] = []
+            mappable_count = 0
+            for row in rows:
+                reasons = json.loads(row["review_reasons"])
+                p_status = ParseStatus(row["parse_status"])
+                can_confirm = _can_confirm_parameter(
+                    row["parameter_id"], p_status, reasons
+                )
+                if can_confirm:
+                    mappable_count += 1
+                all_items.append(
+                    ReviewQueueItem(
+                        report_id=row["report_id"],
+                        report_date=datetime.date.fromisoformat(row["report_date"]),
+                        file_name=row["file_name"],
+                        lab_name=row["lab_name"],
+                        processing_status=row["processing_status"],
+                        result_id=row["result_id"],
+                        original_name=row["original_name"],
+                        parameter_id=row["parameter_id"],
+                        canonical_name=row["canonical_name"],
+                        value=row["value"],
+                        value_text=row["value_text"],
+                        unit=row["unit"],
+                        ref_original_text=row["ref_original_text"],
+                        status=ResultStatus(row["status"]),
+                        lab_flag=row["lab_flag"],
+                        parse_status=p_status,
+                        review_reasons=reasons,
+                        source_page=row["source_page"],
+                        source_position=row["source_position"],
+                        source_method=ExtractionMethod(row["source_method"]),
+                        source_raw_text=row["source_raw_text"],
+                        can_confirm_parameter=can_confirm,
+                    )
+                )
+
+            reports_needing_review = int(
+                connection.execute(
+                    "SELECT COUNT(*) FROM reports WHERE user_id = ? AND processing_status = 'needs_review';",
+                    (user_id,),
+                ).fetchone()[0]
+            )
+            total_items = len(all_items)
+            start = (page - 1) * page_size
+            paged = all_items[start : start + page_size]
+            return paged, total_items, reports_needing_review, mappable_count
+        finally:
+            connection.close()
+
+    def search_parameters(
+        self, query: str = "", active_only: bool = True, limit: int = 50
+    ) -> list[CatalogEntry]:
+        """Search active canonical parameters by ID, name, category, or alias."""
+        entries = self.get_active_catalog_entries(active_only=active_only)
+        cleaned = query.strip().lower()
+        if not cleaned:
+            return entries[:limit]
+
+        norm_q = normalize_test_name(query)
+        matched: list[CatalogEntry] = []
+        for entry in entries:
+            haystack = " ".join(
+                [
+                    entry.parameter_id.lower(),
+                    entry.canonical_name.lower(),
+                    entry.category.lower(),
+                    *(a.lower() for a in entry.aliases),
+                ]
+            )
+            if cleaned in haystack or (
+                norm_q
+                and any(norm_q in normalize_test_name(a) for a in entry.aliases)
+            ):
+                matched.append(entry)
+                if len(matched) >= limit:
+                    break
+        return matched
+
+    def get_suggested_parameters(
+        self, raw_name: str, unit_text: str = ""
+    ) -> list[CatalogEntry]:
+        """Return deterministic candidate CatalogEntry matches from SQLite registry."""
+        active_catalog = self.get_active_catalog_entries(active_only=True)
+        exact_or_unit = find_catalog_matches(raw_name, unit_text, active_catalog)
+        if exact_or_unit:
+            return exact_or_unit
+
+        norm_name = normalize_test_name(raw_name)
+        if not norm_name:
+            return []
+        tokens = set(norm_name.split())
+        secondary: list[CatalogEntry] = []
+        for entry in active_catalog:
+            cand_strings = [entry.canonical_name, *entry.aliases]
+            if any(
+                norm_name in normalize_test_name(s)
+                or normalize_test_name(s) in norm_name
+                or len(tokens & set(normalize_test_name(s).split())) >= 1
+                and len(tokens) > 0
+                and any(len(t) >= 3 for t in tokens & set(normalize_test_name(s).split()))
+                for s in cand_strings
+            ):
+                secondary.append(entry)
+        return secondary[:10]
+
+    def get_review_events(
+        self,
+        user_id: str,
+        report_id: int | None = None,
+        result_id: int | None = None,
+    ) -> list[ResultReviewEvent]:
+        """Return append-only review events owned by user_id (newest first)."""
+        connection = open_connection(self.db_path)
+        try:
+            clauses = ["ev.user_id = ?", "rp.user_id = ?"]
+            params: list[Any] = [user_id, user_id]
+            if report_id is not None:
+                clauses.append("ev.report_id = ?")
+                params.append(report_id)
+            if result_id is not None:
+                clauses.append("ev.result_id = ?")
+                params.append(result_id)
+            where_sql = " AND ".join(clauses)
+            rows = connection.execute(
+                f"""
+                SELECT ev.*
+                FROM result_review_events ev
+                JOIN reports rp ON rp.id = ev.report_id
+                WHERE {where_sql}
+                ORDER BY ev.id DESC;
+                """,
+                tuple(params),
+            ).fetchall()
+            return [_row_to_review_event(row) for row in rows]
+        finally:
+            connection.close()
+
+    def _rebuild_derived_memory_in_tx(
+        self, connection: sqlite3.Connection, user_id: str
+    ) -> None:
+        """Rebuild test_profiles and change_log inside an active write transaction."""
+        rows = connection.execute(SELECT_ALL_USER_HISTORIES_SQL, (user_id,)).fetchall()
+        grouped: dict[str, list[HistoryPoint]] = {}
+        for row in rows:
+            point = _row_to_history_point(row)
+            if point.parameter_id is None:
+                continue
+            grouped.setdefault(point.parameter_id, []).append(point)
+
+        profiles: list[TestProfile] = []
+        transitions: list[TransitionRecord] = []
+        for pid, history in grouped.items():
+            if not history or not _filter_usable_history(pid, history):
+                continue
+            profiles.append(build_test_profile(user_id, pid, history))
+            for idx in range(1, len(history)):
+                tr = build_transition(history[idx - 1], history[idx])
+                if tr is not None:
+                    transitions.append(tr.model_copy(update={"user_id": user_id}))
+
+        connection.execute("DELETE FROM test_profiles WHERE user_id = ?;", (user_id,))
+        connection.execute("DELETE FROM change_log WHERE user_id = ?;", (user_id,))
+        for profile in profiles:
+            _insert_profile_row(connection, profile)
+        for transition in transitions:
+            _insert_transition_row(connection, transition)
+
+    def resolve_result_parameter(
+        self,
+        user_id: str,
+        report_id: int,
+        result_id: int,
+        parameter_id: str,
+        reviewer_note: str = "",
+        memory_rebuilder: Any | None = None,
+    ) -> tuple[StoredResult, ResultReviewEvent, str]:
+        """Atomically confirm a result's parameter_id, audit it, update status, and rebuild memory."""
+        catalog_by_id = {
+            e.parameter_id: e
+            for e in self.get_active_catalog_entries(active_only=False)
+        }
+        connection = open_connection(self.db_path)
+        try:
+            connection.execute("BEGIN IMMEDIATE;")
+            try:
+                report_row = connection.execute(
+                    "SELECT id, user_id, extraction_metadata_json FROM reports WHERE id = ?;",
+                    (report_id,),
+                ).fetchone()
+                if report_row is None or report_row["user_id"] != user_id:
+                    raise ReportNotFoundError(f"Report #{report_id} not found.")
+
+                res_row = connection.execute(
+                    "SELECT * FROM results WHERE id = ? AND report_id = ?;",
+                    (result_id, report_id),
+                ).fetchone()
+                if res_row is None:
+                    raise ResultNotFoundError(
+                        f"Result #{result_id} not found in report #{report_id}."
+                    )
+
+                param_row = connection.execute(
+                    "SELECT parameter_id, is_active FROM parameter_registry WHERE parameter_id = ?;",
+                    (parameter_id,),
+                ).fetchone()
+                if param_row is None:
+                    raise InvalidParameterError(
+                        f"Unknown parameter_id '{parameter_id}'."
+                    )
+                if not bool(param_row["is_active"]):
+                    raise InvalidParameterError(
+                        f"Parameter '{parameter_id}' is inactive and cannot be selected."
+                    )
+
+                entry = catalog_by_id.get(parameter_id)
+                if entry is None:
+                    raise InvalidParameterError(
+                        f"Parameter '{parameter_id}' could not be loaded from registry."
+                    )
+
+                prev_param_id = res_row["parameter_id"]
+                prev_parse_status = ParseStatus(res_row["parse_status"])
+                prev_reasons = json.loads(res_row["review_reasons"])
+
+                if not _can_confirm_parameter(
+                    prev_param_id, prev_parse_status, prev_reasons
+                ):
+                    raise ResultResolutionConflictError(
+                        f"Result #{result_id} is already {prev_parse_status.value} or is not eligible for parameter confirmation."
+                    )
+
+                parsed_range = ParsedRange(
+                    low=res_row["ref_low"],
+                    high=res_row["ref_high"],
+                    low_inclusive=bool(res_row["ref_low_inclusive"]),
+                    high_inclusive=bool(res_row["ref_high_inclusive"]),
+                    range_type=RangeType(res_row["ref_type"]),
+                    original_text=res_row["ref_original_text"],
+                )
+                (
+                    unit_norm,
+                    val_canon,
+                    ref_low_canon,
+                    ref_high_canon,
+                    new_reasons,
+                    new_parse_status,
+                ) = revalidate_with_confirmed_parameter(
+                    value=res_row["value"],
+                    unit_text=res_row["unit"],
+                    parsed_range=parsed_range,
+                    status=ResultStatus(res_row["status"]),
+                    lab_flag=res_row["lab_flag"],
+                    existing_reasons=prev_reasons,
+                    entry=entry,
+                )
+
+                connection.execute(
+                    """
+                    UPDATE results
+                    SET parameter_id = ?,
+                        canonical_name = ?,
+                        unit_normalized = ?,
+                        value_canonical = ?,
+                        ref_low_canonical = ?,
+                        ref_high_canonical = ?,
+                        review_reasons = ?,
+                        parse_status = ?
+                    WHERE id = ? AND report_id = ?;
+                    """,
+                    (
+                        entry.parameter_id,
+                        entry.canonical_name,
+                        unit_norm,
+                        val_canon,
+                        ref_low_canon,
+                        ref_high_canon,
+                        json.dumps(new_reasons),
+                        new_parse_status.value,
+                        result_id,
+                        report_id,
+                    ),
+                )
+
+                reviewed_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                ev_cursor = connection.execute(
+                    """
+                    INSERT INTO result_review_events (
+                        result_id, report_id, user_id,
+                        previous_parameter_id, new_parameter_id,
+                        previous_parse_status, new_parse_status,
+                        previous_review_reasons_json, new_review_reasons_json,
+                        reviewer_note, reviewed_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        result_id,
+                        report_id,
+                        user_id,
+                        prev_param_id,
+                        entry.parameter_id,
+                        prev_parse_status.value,
+                        new_parse_status.value,
+                        json.dumps(prev_reasons),
+                        json.dumps(new_reasons),
+                        reviewer_note.strip(),
+                        reviewed_at,
+                    ),
+                )
+                event_id = int(ev_cursor.lastrowid)
+
+                # Recompute report processing_status using Day 2.1 policy.
+                meta = json.loads(report_row["extraction_metadata_json"] or "{}")
+                has_unparsed = bool(meta.get("unparsed_rows"))
+                total_res = int(
+                    connection.execute(
+                        "SELECT COUNT(*) FROM results WHERE report_id = ?;",
+                        (report_id,),
+                    ).fetchone()[0]
+                )
+                needs_review_res = int(
+                    connection.execute(
+                        "SELECT COUNT(*) FROM results WHERE report_id = ? AND parse_status = 'NEEDS_REVIEW';",
+                        (report_id,),
+                    ).fetchone()[0]
+                )
+                new_proc_status = (
+                    "needs_review"
+                    if (total_res == 0 or needs_review_res > 0 or has_unparsed)
+                    else "processed"
+                )
+                connection.execute(
+                    "UPDATE reports SET processing_status = ? WHERE id = ?;",
+                    (new_proc_status, report_id),
+                )
+
+                # Rebuild longitudinal memory atomically inside the same transaction.
+                if memory_rebuilder is not None:
+                    memory_rebuilder(connection, user_id)
+                else:
+                    self._rebuild_derived_memory_in_tx(connection, user_id)
+
+                updated_res_row = connection.execute(
+                    "SELECT * FROM results WHERE id = ?;", (result_id,)
+                ).fetchone()
+                ev_row = connection.execute(
+                    "SELECT * FROM result_review_events WHERE id = ?;", (event_id,)
+                ).fetchone()
+                connection.commit()
+                return (
+                    _row_to_result(updated_res_row),
+                    _row_to_review_event(ev_row),
+                    new_proc_status,
+                )
+            except Exception:
+                connection.rollback()
+                raise
+        finally:
+            connection.close()
+
 
 def _row_to_parameter_entry(row: sqlite3.Row) -> ParameterRegistryEntry:
     return ParameterRegistryEntry(

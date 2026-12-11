@@ -12,12 +12,19 @@ from fastapi import UploadFile
 from agents.explanation_service import is_explanation_stale
 from api.schemas.common import PaginationMeta
 from api.schemas.reports import (
+    ConfirmParameterResponseData,
     LabResultViewerItem,
+    RegistryParameterOption,
     ReportDetailData,
     ReportExplanationSummary,
     ReportListData,
+    ReportReviewDetailData,
     ReportSummaryItem,
     ReportUploadData,
+    ResultReviewEventView,
+    ReviewQueueData,
+    ReviewQueueItemView,
+    UnparsedRowItem,
 )
 from app.exceptions import (
     ConflictError,
@@ -32,8 +39,11 @@ from database.repository import ReportRepository
 from memory.memory_service import rebuild_user_memory
 from services.errors import (
     DuplicateReportError,
+    InvalidParameterError,
     NotAPdfError,
     ReportNotFoundError,
+    ResultNotFoundError,
+    ResultResolutionConflictError,
     ScannedPdfError,
     UnreadablePdfError,
 )
@@ -294,6 +304,228 @@ class ReportAppService:
         self._get_owned_report(user_id, report_id)
         self.repository.delete_report(report_id)
         rebuild_user_memory(self.repository, user_id)
+
+    # --- Day 3A: Human Review & Parameter Resolution ---
+
+    def _to_registry_option(self, entry: object) -> RegistryParameterOption:
+        from services.test_catalog import CatalogEntry
+
+        assert isinstance(entry, CatalogEntry)
+        return RegistryParameterOption(
+            parameter_id=entry.parameter_id,
+            canonical_name=entry.canonical_name,
+            category=entry.category,
+            canonical_unit=entry.canonical_unit,
+            aliases=list(entry.aliases),
+            supported_units=[u.text for u in entry.unit_aliases],
+        )
+
+    def _to_review_item_view(self, item: object) -> ReviewQueueItemView:
+        from database.models import ReviewQueueItem
+
+        assert isinstance(item, ReviewQueueItem)
+        suggestions = (
+            [
+                self._to_registry_option(e)
+                for e in self.repository.get_suggested_parameters(
+                    item.original_name, item.unit
+                )
+            ]
+            if item.can_confirm_parameter
+            else []
+        )
+        return ReviewQueueItemView(
+            report_id=item.report_id,
+            report_date=item.report_date,
+            file_name=item.file_name,
+            lab_name=item.lab_name,
+            processing_status=item.processing_status,
+            result_id=item.result_id,
+            original_name=item.original_name,
+            parameter_id=item.parameter_id,
+            canonical_name=item.canonical_name,
+            value=item.value,
+            value_text=item.value_text,
+            unit=item.unit,
+            ref_original_text=item.ref_original_text,
+            status=item.status,
+            lab_flag=item.lab_flag,
+            parse_status=item.parse_status,
+            review_reasons=list(item.review_reasons),
+            source_page=item.source_page,
+            source_position=item.source_position,
+            source_method=item.source_method.value,
+            source_raw_text=item.source_raw_text,
+            can_confirm_parameter=item.can_confirm_parameter,
+            suggested_parameters=suggestions,
+        )
+
+    def _to_review_event_view(self, ev: object) -> ResultReviewEventView:
+        from database.models import ResultReviewEvent
+
+        assert isinstance(ev, ResultReviewEvent)
+        return ResultReviewEventView(
+            id=ev.id,
+            result_id=ev.result_id,
+            report_id=ev.report_id,
+            previous_parameter_id=ev.previous_parameter_id,
+            new_parameter_id=ev.new_parameter_id,
+            previous_parse_status=ev.previous_parse_status,
+            new_parse_status=ev.new_parse_status,
+            previous_review_reasons=list(ev.previous_review_reasons),
+            new_review_reasons=list(ev.new_review_reasons),
+            reviewer_note=ev.reviewer_note,
+            reviewed_at=ev.reviewed_at,
+        )
+
+    def get_review_queue(
+        self,
+        user_id: str,
+        report_id: int | None = None,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> ReviewQueueData:
+        """Return paginated unresolved review items owned by user_id."""
+        if report_id is not None:
+            self._get_owned_report(user_id, report_id)
+        items, total, reports_needing_review, mappable_count = (
+            self.repository.get_review_queue(
+                user_id=user_id,
+                report_id=report_id,
+                page=page,
+                page_size=page_size,
+            )
+        )
+        total_pages = max(1, math.ceil(total / page_size)) if total > 0 else 1
+        return ReviewQueueData(
+            items=[self._to_review_item_view(i) for i in items],
+            pagination=PaginationMeta(
+                page=page,
+                page_size=page_size,
+                total=total,
+                total_pages=total_pages,
+            ),
+            reports_needing_review=reports_needing_review,
+            mappable_count=mappable_count,
+        )
+
+    def get_report_review_detail(
+        self, user_id: str, report_id: int
+    ) -> ReportReviewDetailData:
+        """Return reviewable results, unparsed rows, and review history for an owned report."""
+        report = self._get_owned_report(user_id, report_id)
+        items, _, _, _ = self.repository.get_review_queue(
+            user_id=user_id, report_id=report_id, page=1, page_size=500
+        )
+        raw_unparsed = report.extraction_metadata.get("unparsed_rows", [])
+        unparsed_rows = [
+            UnparsedRowItem(
+                page_number=int(r.get("page_number", 1)),
+                position=int(r.get("position", 1)),
+                method=str(r.get("method", "TABLE")),
+                raw_text=str(r.get("raw_text", "")),
+            )
+            for r in raw_unparsed
+            if isinstance(r, dict)
+        ]
+        events = self.repository.get_review_events(user_id=user_id, report_id=report_id)
+        return ReportReviewDetailData(
+            report=self._to_report_summary(report),
+            processing_status=report.processing_status,
+            items=[self._to_review_item_view(i) for i in items],
+            unparsed_rows=unparsed_rows,
+            review_events=[self._to_review_event_view(e) for e in events],
+        )
+
+    def search_registry_parameters(
+        self, query: str = "", limit: int = 50
+    ) -> list[RegistryParameterOption]:
+        """Search active canonical parameters in SQLite parameter_registry."""
+        entries = self.repository.search_parameters(
+            query=query, active_only=True, limit=limit
+        )
+        return [self._to_registry_option(e) for e in entries]
+
+    def confirm_result_parameter(
+        self,
+        user_id: str,
+        report_id: int,
+        result_id: int,
+        parameter_id: str,
+        reviewer_note: str = "",
+    ) -> ConfirmParameterResponseData:
+        """Explicitly confirm a parameter mapping, audit it, and rebuild memory."""
+        try:
+            updated_res, event, proc_status = self.repository.resolve_result_parameter(
+                user_id=user_id,
+                report_id=report_id,
+                result_id=result_id,
+                parameter_id=parameter_id,
+                reviewer_note=reviewer_note,
+            )
+        except (ReportNotFoundError, ResultNotFoundError) as exc:
+            raise ResourceNotFoundError(str(exc)) from exc
+        except InvalidParameterError as exc:
+            raise ValidationAppError(str(exc)) from exc
+        except ResultResolutionConflictError as exc:
+            raise ConflictError(str(exc)) from exc
+
+        report = self._get_owned_report(user_id, report_id)
+        hist_count = (
+            len(self.repository.get_user_test_history(user_id, updated_res.parameter_id))
+            if updated_res.parameter_id is not None
+            else 0
+        )
+        prof = (
+            self.repository.get_test_profile(user_id, updated_res.parameter_id)
+            if updated_res.parameter_id is not None
+            else None
+        )
+        viewer_item = LabResultViewerItem(
+            id=updated_res.id,
+            report_id=updated_res.report_id,
+            report_date=report.report_date,
+            original_name=updated_res.original_name,
+            test_id=updated_res.parameter_id,
+            display_name=updated_res.canonical_name or updated_res.original_name,
+            value=updated_res.value,
+            value_text=updated_res.value_text,
+            unit=updated_res.unit,
+            unit_normalized=updated_res.unit_normalized,
+            value_canonical=updated_res.value_canonical,
+            ref_original_text=updated_res.ref_original_text,
+            ref_type=updated_res.ref_type,
+            ref_low=updated_res.ref_low,
+            ref_high=updated_res.ref_high,
+            status=updated_res.status,
+            lab_flag=updated_res.lab_flag,
+            is_lab_critical=updated_res.is_lab_critical,
+            parse_status=updated_res.parse_status,
+            review_reasons=list(updated_res.review_reasons),
+            has_history=hist_count > 1,
+            history_count=hist_count,
+            derived_watch_state=prof.watch_state if prof else None,
+            derived_streak_length=prof.streak_length if prof else None,
+        )
+        return ConfirmParameterResponseData(
+            result=viewer_item,
+            review_event=self._to_review_event_view(event),
+            processing_status=proc_status,
+        )
+
+    def get_review_history(
+        self,
+        user_id: str,
+        report_id: int | None = None,
+        result_id: int | None = None,
+    ) -> list[ResultReviewEventView]:
+        """Return append-only review events for an owned report or result."""
+        if report_id is not None:
+            self._get_owned_report(user_id, report_id)
+        events = self.repository.get_review_events(
+            user_id=user_id, report_id=report_id, result_id=result_id
+        )
+        return [self._to_review_event_view(e) for e in events]
 
     def _get_owned_report(self, user_id: str, report_id: int) -> StoredReport:
         try:

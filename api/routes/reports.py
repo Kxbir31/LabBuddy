@@ -7,11 +7,17 @@ from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
 from api.schemas.common import ApiResponse
 from api.schemas.explanations import ReportExplanationView
 from api.schemas.reports import (
+    ConfirmParameterRequest,
+    ConfirmParameterResponseData,
+    RegistryParameterOption,
     ReportDetailData,
     ReportExcludeRequest,
     ReportListData,
+    ReportReviewDetailData,
     ReportSummaryItem,
     ReportUploadData,
+    ResultReviewEventView,
+    ReviewQueueData,
 )
 from app.dependencies import (
     get_current_user,
@@ -63,6 +69,99 @@ def list_reports(
         page_size=page_size,
     )
     return ApiResponse[ReportListData](success=True, data=data)
+
+
+@router.get("/review/queue", response_model=ApiResponse[ReviewQueueData])
+def get_review_queue(
+    report_id: int | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    current_user: StoredUser = Depends(get_current_user),
+    report_service: ReportAppService = Depends(get_report_app_service),
+) -> ApiResponse[ReviewQueueData]:
+    """List unresolved laboratory results requiring human review."""
+    data = report_service.get_review_queue(
+        user_id=current_user.id,
+        report_id=report_id,
+        page=page,
+        page_size=page_size,
+    )
+    return ApiResponse[ReviewQueueData](success=True, data=data)
+
+
+@router.get(
+    "/parameters/search",
+    response_model=ApiResponse[list[RegistryParameterOption]],
+)
+def search_registry_parameters(
+    q: str = Query(default="", max_length=100),
+    limit: int = Query(default=50, ge=1, le=100),
+    current_user: StoredUser = Depends(get_current_user),
+    report_service: ReportAppService = Depends(get_report_app_service),
+) -> ApiResponse[list[RegistryParameterOption]]:
+    """Search active canonical parameters in the SQLite parameter registry."""
+    _ = current_user
+    data = report_service.search_registry_parameters(query=q, limit=limit)
+    return ApiResponse[list[RegistryParameterOption]](success=True, data=data)
+
+
+@router.get(
+    "/review/events",
+    response_model=ApiResponse[list[ResultReviewEventView]],
+)
+def list_review_events(
+    report_id: int | None = Query(default=None),
+    result_id: int | None = Query(default=None),
+    current_user: StoredUser = Depends(get_current_user),
+    report_service: ReportAppService = Depends(get_report_app_service),
+) -> ApiResponse[list[ResultReviewEventView]]:
+    """Retrieve append-only parameter confirmation audit history."""
+    data = report_service.get_review_history(
+        user_id=current_user.id,
+        report_id=report_id,
+        result_id=result_id,
+    )
+    return ApiResponse[list[ResultReviewEventView]](success=True, data=data)
+
+
+@router.get("/{report_id}/review", response_model=ApiResponse[ReportReviewDetailData])
+def get_report_review_detail(
+    report_id: int,
+    current_user: StoredUser = Depends(get_current_user),
+    report_service: ReportAppService = Depends(get_report_app_service),
+) -> ApiResponse[ReportReviewDetailData]:
+    """Fetch reviewable items, unparsed rows, and audit history for one report."""
+    data = report_service.get_report_review_detail(
+        user_id=current_user.id,
+        report_id=report_id,
+    )
+    return ApiResponse[ReportReviewDetailData](success=True, data=data)
+
+
+@router.post(
+    "/{report_id}/results/{result_id}/resolve",
+    response_model=ApiResponse[ConfirmParameterResponseData],
+)
+def resolve_result_parameter(
+    report_id: int,
+    result_id: int,
+    payload: ConfirmParameterRequest,
+    current_user: StoredUser = Depends(get_current_user),
+    report_service: ReportAppService = Depends(get_report_app_service),
+) -> ApiResponse[ConfirmParameterResponseData]:
+    """Explicitly confirm a canonical parameter_id for an unresolved result."""
+    data = report_service.confirm_result_parameter(
+        user_id=current_user.id,
+        report_id=report_id,
+        result_id=result_id,
+        parameter_id=payload.parameter_id,
+        reviewer_note=payload.reviewer_note,
+    )
+    return ApiResponse[ConfirmParameterResponseData](
+        success=True,
+        data=data,
+        message="Parameter mapping confirmed.",
+    )
 
 
 @router.get("/{report_id}", response_model=ApiResponse[ReportDetailData])
