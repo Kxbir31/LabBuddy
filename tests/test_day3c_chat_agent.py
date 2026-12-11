@@ -264,8 +264,20 @@ def test_grounding_validator_blocks_safety_and_ungrounded_numbers() -> None:
             "tool_name": "compare_parameter_observations",
             "arguments": {"parameter_id": "CBC_HEMOGLOBIN"},
             "output": {
-                "current_observation": {"report_date": "2026-02-01", "value_canonical": 15.0},
-                "comparison": {"absolute_change": 3.0, "percent_change": 25.0},
+                "parameter_id": "CBC_HEMOGLOBIN",
+                "parameter_name": "Hemoglobin",
+                "current_observation": {
+                    "report_date": "2026-02-01",
+                    "value_canonical": 15.0,
+                    "unit": "g/dL",
+                    "unit_normalized": "g/dL",
+                },
+                "comparison": {
+                    "comparable": True,
+                    "absolute_change": 3.0,
+                    "percent_change": 25.0,
+                    "direction": "increased",
+                },
             },
         }
     ]

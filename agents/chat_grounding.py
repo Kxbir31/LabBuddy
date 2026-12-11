@@ -268,7 +268,7 @@ def _build_evidence_index(
             pid = out.get("parameter_id")
             if pid:
                 ev = _ensure_param(by_pid, pid, out.get("parameter_name"))
-                for key in ("current_observation", "previous_observation"):
+                for key in ("previous_observation", "current_observation"):
                     obs = out.get(key)
                     if isinstance(obs, dict):
                         _add_observation_fact(ev, obs)
@@ -413,29 +413,33 @@ def _match_parameters_in_text(
 ) -> tuple[list[str], list[str]]:
     """Return (matched_retrieved_pids, matched_unretrieved_registry_pids) in `text`."""
     norm_text = f" {normalize_test_name(text)} "
-    retrieved_hits: list[tuple[int, str]] = []
+    retrieved_hits: list[tuple[int, str, str]] = []
     for pid, ev in by_pid.items():
         for nm in ev.names:
             if len(nm) >= 2 and f" {nm} " in norm_text:
-                retrieved_hits.append((len(nm), pid))
+                retrieved_hits.append((len(nm), pid, nm))
 
-    unretrieved_hits: list[tuple[int, str]] = []
+    retrieved_pids: list[str] = []
+    remaining_text = norm_text
+    for _, pid, nm in sorted(retrieved_hits, reverse=True):
+        if f" {nm} " in remaining_text:
+            if pid not in retrieved_pids:
+                retrieved_pids.append(pid)
+            remaining_text = remaining_text.replace(f" {nm} ", " ")
+
+    unretrieved_hits: list[tuple[int, str, str]] = []
     for nm, pid in registry_name_map.items():
         if pid in by_pid:
             continue
-        if f" {nm} " in norm_text:
-            unretrieved_hits.append((len(nm), pid))
-
-    # Deduplicate preserving longest-match precedence.
-    retrieved_pids: list[str] = []
-    for _, pid in sorted(retrieved_hits, reverse=True):
-        if pid not in retrieved_pids:
-            retrieved_pids.append(pid)
+        if f" {nm} " in remaining_text:
+            unretrieved_hits.append((len(nm), pid, nm))
 
     unretrieved_pids: list[str] = []
-    for _, pid in sorted(unretrieved_hits, reverse=True):
-        if pid not in unretrieved_pids:
-            unretrieved_pids.append(pid)
+    for _, pid, nm in sorted(unretrieved_hits, reverse=True):
+        if f" {nm} " in remaining_text:
+            if pid not in unretrieved_pids:
+                unretrieved_pids.append(pid)
+            remaining_text = remaining_text.replace(f" {nm} ", " ")
 
     return retrieved_pids, unretrieved_pids
 
@@ -507,9 +511,12 @@ def _validate_segment_against_param(
             )
         masked = masked.replace(raw_d, " ")
 
-    # 2. Reference ranges
+    # 2. Reference ranges (skip "from X to Y" value-transition phrasing)
     for pat in (TWO_SIDED_RANGE_PATTERN, ONE_SIDED_RANGE_PATTERN):
         for r_match in pat.finditer(masked):
+            prefix = masked[max(0, r_match.start() - 12) : r_match.start()]
+            if re.search(r"\bfrom\s+$", prefix, re.IGNORECASE):
+                continue
             raw_r = r_match.group("range")
             parsed_r = parse_reference_range(raw_r)
             if parsed_r.range_type not in {RangeType.MISSING, RangeType.UNPARSEABLE}:
@@ -541,6 +548,7 @@ def _validate_segment_against_param(
     # 5. Value + Unit pairs & standalone percentages
     # Strip markdown list prefixes like "1. "
     masked = re.sub(r"^\s*\d+\.\s+", " ", masked)
+    spans_to_mask: list[str] = []
     for m in VALUE_UNIT_PATTERN.finditer(masked):
         num_str = m.group("num")
         pct = m.group("pct")
@@ -554,6 +562,7 @@ def _validate_segment_against_param(
             if any(abs(dec - c) <= EXACT_TOLERANCE for c in ev.counts) or any(
                 abs(dec - c) <= EXACT_TOLERANCE for c in summary_counts
             ):
+                spans_to_mask.append(m.group(0))
                 continue
 
         if pct:
@@ -568,6 +577,8 @@ def _validate_segment_against_param(
                 warnings.append(
                     f"Percentage '{num_str}%' for {ev.canonical_name} is not supported by deterministic calculations."
                 )
+            else:
+                spans_to_mask.append(m.group(0))
             continue
 
         norm_u = normalize_unit_key(unit_raw) if unit_raw else ""
@@ -600,9 +611,14 @@ def _validate_segment_against_param(
             warnings.append(
                 f"Value '{desc}' for {ev.canonical_name} does not match any retrieved observation."
             )
+        else:
+            spans_to_mask.append(m.group(0))
 
-    # 6. Standalone units mentioned in segment for parameter
-    for u_match in UNIT_PATTERN.finditer(masked):
+    # 6. Standalone units mentioned in segment (excluding already-validated value+unit/pct spans)
+    unit_scan_text = masked
+    for sp in spans_to_mask:
+        unit_scan_text = unit_scan_text.replace(sp, " ")
+    for u_match in UNIT_PATTERN.finditer(unit_scan_text):
         raw_u = u_match.group(0)
         norm_u = normalize_unit_key(raw_u)
         if norm_u and norm_u not in ev.allowed_units:
@@ -646,6 +662,7 @@ def _build_deterministic_fallback(
     tool_trace: list[dict[str, Any]],
     by_pid: dict[str, ParameterEvidence],
     all_limitations: list[str],
+    focus_pids: set[str] | None = None,
 ) -> str:
     """Construct a safe, strictly verified summary from tool outputs with zero unverified claims."""
     if not tool_trace or not by_pid:
@@ -654,14 +671,25 @@ def _build_deterministic_fallback(
             "Please ask about a specific test in your uploaded reports."
         )
 
+    target_evs = [
+        ev for pid, ev in by_pid.items() if not focus_pids or pid in focus_pids
+    ]
+    if not target_evs:
+        target_evs = list(by_pid.values())
+
     lines: list[str] = ["Verified laboratory summary from your records:"]
-    for ev in by_pid.values():
+    for ev in target_evs:
         if not ev.observations:
             lines.append(
                 f"- {ev.canonical_name} ({ev.parameter_id}): No verified historical observations available."
             )
             continue
-        latest = ev.observations[-1]
+        dated = [o for o in ev.observations if o.report_date is not None]
+        latest = (
+            max(dated, key=lambda o: o.report_date)  # type: ignore[arg-type]
+            if dated
+            else ev.observations[-1]
+        )
         val_str = str(latest.values[0]) if latest.values else "N/A"
         unit_str = latest.display_unit or next(iter(latest.units), "")
         date_str = latest.report_date.isoformat() if latest.report_date else "unknown date"
@@ -810,7 +838,15 @@ def validate_chat_response(
 
     if warnings:
         # Fail safely: never retain unsupported claims in safe_response.
-        safe_text = _build_deterministic_fallback(tool_trace, by_pid, all_limitations)
+        mentioned_ret, _ = _match_parameters_in_text(
+            response_text, by_pid, registry_name_map
+        )
+        safe_text = _build_deterministic_fallback(
+            tool_trace,
+            by_pid,
+            all_limitations,
+            focus_pids=set(mentioned_ret) if mentioned_ret else None,
+        )
         return ChatGroundingResult(
             status="WARNING",
             warnings=warnings,
