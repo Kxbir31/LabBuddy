@@ -286,3 +286,85 @@ export interface UserDataResetData {
   account_retained: boolean;
   other_sessions_revoked: boolean;
 }
+
+export interface RegistryParameterOption {
+  parameter_id: string;
+  canonical_name: string;
+  category: string;
+  canonical_unit: string;
+  aliases: string[];
+  supported_units: string[];
+}
+
+export interface ReviewQueueItemView {
+  report_id: number;
+  report_date: string;
+  file_name: string;
+  lab_name: string | null;
+  processing_status: string;
+  result_id: number;
+  original_name: string;
+  parameter_id: string | null;
+  canonical_name: string | null;
+  value: number | null;
+  value_text: string;
+  unit: string;
+  ref_original_text: string;
+  status: ResultStatus;
+  lab_flag: string;
+  parse_status: "VERIFIED" | "NEEDS_REVIEW";
+  review_reasons: string[];
+  source_page: number;
+  source_position: number;
+  source_method: string;
+  source_raw_text: string;
+  can_confirm_parameter: boolean;
+  suggested_parameters: RegistryParameterOption[];
+}
+
+export interface ReviewQueueData {
+  items: ReviewQueueItemView[];
+  pagination: {
+    page: number;
+    page_size: number;
+    total: number;
+    total_pages: number;
+  };
+  reports_needing_review: number;
+  mappable_count: number;
+}
+
+export interface ResultReviewEventView {
+  id: number;
+  result_id: number;
+  report_id: number;
+  previous_parameter_id: string | null;
+  new_parameter_id: string;
+  previous_parse_status: "VERIFIED" | "NEEDS_REVIEW";
+  new_parse_status: "VERIFIED" | "NEEDS_REVIEW";
+  previous_review_reasons: string[];
+  new_review_reasons: string[];
+  reviewer_note: string;
+  reviewed_at: string;
+}
+
+export interface UnparsedRowItem {
+  page_number: number;
+  position: number;
+  method: string;
+  raw_text: string;
+}
+
+export interface ReportReviewDetailData {
+  report: ReportSummaryItem;
+  processing_status: string;
+  items: ReviewQueueItemView[];
+  unparsed_rows: UnparsedRowItem[];
+  review_events: ResultReviewEventView[];
+}
+
+export interface ConfirmParameterResponseData {
+  result: LabResultViewerItem;
+  review_event: ResultReviewEventView;
+  processing_status: string;
+}

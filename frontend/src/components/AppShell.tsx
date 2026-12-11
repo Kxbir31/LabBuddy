@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
   Activity,
+  ClipboardCheck,
   FileSpreadsheet,
   LayoutDashboard,
   LogOut,
@@ -17,6 +18,7 @@ export type NavRoute =
   | "dashboard"
   | "upload"
   | "reports"
+  | "review"
   | "explanations"
   | "analytics"
   | "privacy"
@@ -38,6 +40,7 @@ const NAV_GROUPS: Array<{ title: string; items: NavItem[] }> = [
     items: [
       { id: "upload", label: "Upload Report", Icon: UploadCloud },
       { id: "reports", label: "Lab Reports", Icon: FileSpreadsheet },
+      { id: "review", label: "Review Queue", Icon: ClipboardCheck },
       { id: "explanations", label: "AI Explanations", Icon: Sparkles },
       { id: "analytics", label: "History & Trends", Icon: Activity },
     ],

@@ -14,6 +14,7 @@ import { ExplanationsPage } from "./pages/ExplanationsPage";
 import { HistoryTrendsPage } from "./pages/HistoryTrendsPage";
 import { PrivacyEthicsPage } from "./pages/PrivacyEthicsPage";
 import { ReportsPage } from "./pages/ReportsPage";
+import { ReviewQueuePage } from "./pages/ReviewQueuePage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { UploadPage } from "./pages/UploadPage";
 import type { UserPublic } from "./types/api";
@@ -142,6 +143,14 @@ export function App() {
               setSelectedReportId(rid);
               navigate("explanations");
             }}
+          />
+        ) : null}
+
+        {route === "review" ? (
+          <ReviewQueuePage
+            selectedReportId={selectedReportId}
+            onSelectReport={setSelectedReportId}
+            onNavigate={navigate}
           />
         ) : null}
 
