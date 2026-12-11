@@ -61,7 +61,7 @@ def test_v1_backup_migration_preserves_all_data_and_longitudinal_parity(
 
     report = ensure_schema_and_migrate(db_copy)
     assert report.from_version == 1
-    assert report.to_version == 2
+    assert report.to_version == 3
     assert report.seeded_parameters == 45
     assert report.mapped_legacy_ids == 42
     assert report.unmapped_legacy_ids == []
@@ -69,11 +69,11 @@ def test_v1_backup_migration_preserves_all_data_and_longitudinal_parity(
 
     # Repeated migration is a safe no-op.
     repeat = ensure_schema_and_migrate(db_copy)
-    assert repeat.from_version == 2
-    assert repeat.to_version == 2
+    assert repeat.from_version == 3
+    assert repeat.to_version == 3
 
     with open_connection(db_copy) as post_conn:
-        assert post_conn.execute("PRAGMA user_version;").fetchone()[0] == 2
+        assert post_conn.execute("PRAGMA user_version;").fetchone()[0] == 3
         assert post_conn.execute("PRAGMA foreign_key_check;").fetchall() == []
 
         post_reports = [

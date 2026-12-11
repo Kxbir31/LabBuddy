@@ -206,7 +206,7 @@ def test_fresh_and_repeated_initialization(tmp_path: Path) -> None:
             "legacy_parameter_mapping",
         }.issubset(tables)
         assert conn.execute("PRAGMA foreign_keys;").fetchone()[0] == 1
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 2
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 3
     finally:
         conn.close()
 

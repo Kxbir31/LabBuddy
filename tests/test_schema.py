@@ -36,7 +36,7 @@ def test_initialize_schema_is_idempotent_and_sets_version(tmp_path: Path) -> Non
         assert EXPECTED_TABLES.issubset(table_names)
 
         version = connection.execute("PRAGMA user_version;").fetchone()[0]
-        assert version == 2
+        assert version == 3
 
         fk_enabled = connection.execute("PRAGMA foreign_keys;").fetchone()[0]
         assert fk_enabled == 1
