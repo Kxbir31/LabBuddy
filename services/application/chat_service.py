@@ -253,7 +253,13 @@ class LongitudinalChatService:
                     (
                         ev
                         for ev in reversed(refreshed.events)
-                        if ev.content and ev.content.role == "model"
+                        if ev.content
+                        and ev.content.role == "model"
+                        and ev.content.parts
+                        and any(
+                            getattr(p, "text", None) and p.text.strip()
+                            for p in ev.content.parts
+                        )
                     ),
                     None,
                 )

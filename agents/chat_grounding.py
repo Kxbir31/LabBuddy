@@ -502,6 +502,7 @@ def _validate_segment_against_param(
 
     # 1. Dates
     masked = segment
+    segment_dates: set[datetime.date] = set()
     for d_match in DATE_PATTERN.finditer(segment):
         raw_d = d_match.group(0)
         parsed_d = parse_date_text(raw_d, day_first=True)
@@ -509,7 +510,22 @@ def _validate_segment_against_param(
             warnings.append(
                 f"Date '{raw_d}' for {ev.canonical_name} does not match retrieved observations."
             )
+        else:
+            segment_dates.add(parsed_d)
         masked = masked.replace(raw_d, " ")
+
+    scoped_obs = (
+        [o for o in ev.observations if o.report_date in segment_dates]
+        if segment_dates
+        and any(o.report_date in segment_dates for o in ev.observations)
+        else ev.observations
+    )
+    scoped_statuses = (
+        {o.status for o in scoped_obs if o.status is not None}
+        if segment_dates
+        and any(o.report_date in segment_dates and o.status is not None for o in ev.observations)
+        else ev.allowed_statuses
+    )
 
     # 2. Reference ranges (skip "from X to Y" value-transition phrasing)
     for pat in (TWO_SIDED_RANGE_PATTERN, ONE_SIDED_RANGE_PATTERN):
@@ -530,7 +546,7 @@ def _validate_segment_against_param(
     if not is_missing_notice:
         for pat, st in STATUS_PATTERNS:
             if st is not None and pat.search(segment):
-                if st not in ev.allowed_statuses:
+                if st not in scoped_statuses:
                     warnings.append(
                         f"Status '{st.value}' for {ev.canonical_name} is not supported by retrieved observations."
                     )
@@ -582,9 +598,9 @@ def _validate_segment_against_param(
             continue
 
         norm_u = normalize_unit_key(unit_raw) if unit_raw else ""
-        # Check same-observation pairing!
+        # Check same-observation (and date-scoped) pairing!
         matched_obs = False
-        for obs in ev.observations:
+        for obs in scoped_obs:
             val_ok = any(abs(dec - v) <= EXACT_TOLERANCE for v in obs.values)
             if not val_ok:
                 continue

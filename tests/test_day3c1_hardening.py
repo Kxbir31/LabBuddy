@@ -202,7 +202,17 @@ def test_grounding_parameter_aware_validation_and_fail_safe() -> None:
     assert fake_pct.status == "WARNING"
     assert "13%" not in fake_pct.safe_response
 
-    # 10. Missing observation statement passes
+    # 10b. Same parameter, wrong observation date for value (2026-01-01 had 12.0, not 13.0) -> WARNING
+    wrong_obs_date = validate_chat_response(
+        "Your Hemoglobin on 2026-01-01 was 13.0 g/dL.",
+        trace,
+        user_message="Show my hemoglobin",
+        registry_entries=catalog,
+    )
+    assert wrong_obs_date.status == "WARNING"
+    assert "2026-01-01" not in wrong_obs_date.safe_response or "13.0" not in wrong_obs_date.safe_response
+
+    # 11. Missing observation statement passes
     missing_trace = [
         {
             "tool_name": "get_parameter_history",
@@ -481,6 +491,21 @@ def test_chat_service_rejects_empty_and_persists_safe_override(tmp_path: Path) -
         assistant_msgs = [m["content"] for m in hist["messages"] if m["role"] == "assistant"]
         assert len(assistant_msgs) == 1
         assert "99.9" not in assistant_msgs[0]
+
+        # A second WARNING turn and a subsequent VALID greeting turn remain independent.
+        resp2 = client.post(
+            f"/api/v1/chat/sessions/{sid}/messages",
+            headers=headers,
+            json={"message": "Compare my hemoglobin"},
+        )
+        assert resp2.status_code == 200
+        assert resp2.json()["data"]["grounding_status"] == "WARNING"
+        assert "99.9" not in resp2.json()["data"]["reply"]
+
+        hist2 = client.get(f"/api/v1/chat/sessions/{sid}", headers=headers).json()["data"]
+        assistant_msgs2 = [m["content"] for m in hist2["messages"] if m["role"] == "assistant"]
+        assert len(assistant_msgs2) == 2
+        assert all("99.9" not in m for m in assistant_msgs2)
 
         # Negative num_recent_events raises ValidationAppError.
         svc = app.dependency_overrides[get_chat_service]()
