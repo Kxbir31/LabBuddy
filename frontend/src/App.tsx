@@ -9,6 +9,7 @@ import {
 import { AppShell, type NavRoute } from "./components/AppShell";
 import { LoadingState } from "./components/States";
 import { AuthPage } from "./pages/AuthPage";
+import { ChatPage } from "./pages/ChatPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { ExplanationsPage } from "./pages/ExplanationsPage";
 import { HistoryTrendsPage } from "./pages/HistoryTrendsPage";
@@ -169,6 +170,8 @@ export function App() {
             onNavigate={navigate}
           />
         ) : null}
+
+        {route === "chat" ? <ChatPage onNavigate={navigate} /> : null}
 
         {route === "privacy" ? (
           <PrivacyEthicsPage onNavigate={navigate} />

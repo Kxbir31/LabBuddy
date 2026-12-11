@@ -9,8 +9,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
+from agents.chat_session_service import SqliteAdkSessionService
 from api.routes.analytics import router as analytics_router
 from api.routes.auth import router as auth_router
+from api.routes.chat import router as chat_router
 from api.routes.explanations import router as explanations_router
 from api.routes.health import router as health_router
 from api.routes.reports import router as reports_router
@@ -38,6 +40,8 @@ def create_app(app_settings: AppSettings | None = None) -> FastAPI:
 
     # Ensure database schema exists once at startup and share repository instance.
     repository = ReportRepository(Path(settings.database_path))
+    chat_session_db = Path(settings.database_path).with_name("labbuddy_chat_sessions.db")
+    chat_session_service = SqliteAdkSessionService(chat_session_db)
 
     app = FastAPI(
         title=settings.app_name,
@@ -46,6 +50,7 @@ def create_app(app_settings: AppSettings | None = None) -> FastAPI:
         redoc_url="/api/redoc",
     )
     app.state.repository = repository
+    app.state.chat_session_service = chat_session_service
     app.state.auth_rate_limiter = AuthRateLimiter(
         max_attempts=settings.auth_rate_limit_max_attempts,
         window_seconds=settings.auth_rate_limit_window_seconds,
@@ -68,6 +73,7 @@ def create_app(app_settings: AppSettings | None = None) -> FastAPI:
     app.include_router(explanations_router)
     app.include_router(analytics_router)
     app.include_router(user_router)
+    app.include_router(chat_router)
 
     static_dir = Path(__file__).resolve().parent / "static"
     if static_dir.is_dir():

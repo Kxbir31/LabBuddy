@@ -368,3 +368,36 @@ export interface ConfirmParameterResponseData {
   review_event: ResultReviewEventView;
   processing_status: string;
 }
+
+export interface ChatSessionSummary {
+  session_id: string;
+  updated_at: string;
+  message_count: number;
+  preview: string;
+}
+
+export interface ChatMessageItem {
+  role: "user" | "assistant";
+  content: string;
+  timestamp: string;
+}
+
+export interface ChatSessionDetailData {
+  session_id: string;
+  messages: ChatMessageItem[];
+}
+
+export interface ToolProvenanceItem {
+  tool_name: string;
+  arguments: Record<string, unknown>;
+}
+
+export interface ChatMessageResponseData {
+  session_id: string;
+  reply: string;
+  grounding_status: string;
+  grounding_warnings: string[];
+  tool_provenance: ToolProvenanceItem[];
+  limitations: string[];
+  timestamp: string;
+}

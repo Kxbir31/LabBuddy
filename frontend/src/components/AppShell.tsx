@@ -6,6 +6,7 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  MessageSquare,
   Settings,
   ShieldCheck,
   Sparkles,
@@ -21,6 +22,7 @@ export type NavRoute =
   | "review"
   | "explanations"
   | "analytics"
+  | "chat"
   | "privacy"
   | "settings";
 
@@ -43,6 +45,7 @@ const NAV_GROUPS: Array<{ title: string; items: NavItem[] }> = [
       { id: "review", label: "Review Queue", Icon: ClipboardCheck },
       { id: "explanations", label: "AI Explanations", Icon: Sparkles },
       { id: "analytics", label: "History & Trends", Icon: Activity },
+      { id: "chat", label: "Ask LabBuddy", Icon: MessageSquare },
     ],
   },
   {

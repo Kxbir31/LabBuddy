@@ -3,6 +3,8 @@
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from google.adk.sessions import BaseSessionService
+
 from app.config import AppSettings, get_app_settings
 from app.exceptions import AuthenticationError
 from config.settings import Settings, get_settings
@@ -10,6 +12,7 @@ from database.models import StoredUser
 from database.repository import ReportRepository
 from services.application.analytics_service import AnalyticsService
 from services.application.auth_service import AuthRateLimiter, AuthService
+from services.application.chat_service import LongitudinalChatService
 from services.application.explanation_app_service import ExplanationAppService
 from services.application.report_service import ReportAppService
 
@@ -86,3 +89,21 @@ def get_analytics_service(
 ) -> AnalyticsService:
     """Provide AnalyticsService for dashboard and longitudinal analytics."""
     return AnalyticsService(repository=repository)
+
+
+def get_chat_session_service(request: Request) -> BaseSessionService:
+    """Provide the startup-initialized persistent ADK session service."""
+    return request.app.state.chat_session_service
+
+
+def get_chat_service(
+    repository: ReportRepository = Depends(get_repository),
+    session_service: BaseSessionService = Depends(get_chat_session_service),
+    ai_settings: Settings = Depends(get_ai_settings),
+) -> LongitudinalChatService:
+    """Provide LongitudinalChatService for conversational longitudinal Q&A."""
+    return LongitudinalChatService(
+        repository=repository,
+        session_service=session_service,
+        ai_settings=ai_settings,
+    )
