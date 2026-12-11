@@ -90,10 +90,13 @@ class HistoryPoint(BaseModel):
         default=None, validation_alias=AliasChoices("parameter_id", "test_id")
     )
     original_name: str
+    canonical_name: str | None = None
     value: float | None
+    value_text: str = ""
     value_canonical: float | None
     unit: str
     unit_normalized: str | None
+    canonical_unit: str | None = None
     ref_original_text: str
     ref_type: RangeType
     ref_low_canonical: float | None
@@ -107,6 +110,10 @@ class HistoryPoint(BaseModel):
     is_excluded: bool = False
     file_name: str | None = None
     date_source: DateSource | None = None
+    source_page: int | None = None
+    source_position: int | None = None
+    source_method: ExtractionMethod | None = None
+    source_raw_text: str | None = None
 
     @property
     def test_id(self) -> str | None:
