@@ -167,3 +167,51 @@ def build_parsed_result(
         review_reasons=reasons,
         source=candidate.source,
     )
+
+
+NON_MAPPING_PRESERVED_REASONS = frozenset(
+    {
+        REASON_VALUE_NOT_NUMERIC,
+        REASON_QUALIFIED_VALUE,
+        "conflicting_duplicate",
+    }
+)
+
+
+def revalidate_with_confirmed_parameter(
+    *,
+    value: float | None,
+    unit_text: str,
+    parsed_range: ParsedRange,
+    status: ResultStatus,
+    lab_flag: str,
+    existing_reasons: list[str],
+    entry: CatalogEntry,
+) -> tuple[str | None, float | None, float | None, float | None, list[str], ParseStatus]:
+    """Recalculate canonical values and validation reasons for a confirmed parameter."""
+    unit_match = match_unit(unit_text, entry)
+    value_canonical = _scale_optional(value, unit_match)
+    ref_low_canonical = _scale_optional(parsed_range.low, unit_match)
+    ref_high_canonical = _scale_optional(parsed_range.high, unit_match)
+
+    reasons: list[str] = [
+        r for r in existing_reasons if r in NON_MAPPING_PRESERVED_REASONS
+    ]
+    for check_reason in (
+        _check_unit(unit_text, entry, unit_match),
+        _check_range(parsed_range),
+        _check_plausibility(value_canonical, entry),
+        _check_flag_agreement(lab_flag, status, parsed_range),
+    ):
+        if check_reason is not None and check_reason not in reasons:
+            reasons.append(check_reason)
+
+    parse_status = ParseStatus.VERIFIED if not reasons else ParseStatus.NEEDS_REVIEW
+    return (
+        unit_match.canonical_unit if unit_match else None,
+        value_canonical,
+        ref_low_canonical,
+        ref_high_canonical,
+        reasons,
+        parse_status,
+    )

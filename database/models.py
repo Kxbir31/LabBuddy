@@ -208,6 +208,50 @@ class LegacyParameterMappingEntry(BaseModel):
     migrated_at: datetime.datetime
 
 
+class ResultReviewEvent(BaseModel):
+    """Immutable audit record for a human-confirmed parameter mapping."""
+
+    id: int
+    result_id: int
+    report_id: int
+    user_id: str
+    previous_parameter_id: str | None = None
+    new_parameter_id: str
+    previous_parse_status: ParseStatus
+    new_parse_status: ParseStatus
+    previous_review_reasons: list[str]
+    new_review_reasons: list[str]
+    reviewer_note: str = ""
+    reviewed_at: datetime.datetime
+
+
+class ReviewQueueItem(BaseModel):
+    """Joined report + result row requiring human review."""
+
+    report_id: int
+    report_date: datetime.date
+    file_name: str
+    lab_name: str | None = None
+    processing_status: str
+    result_id: int
+    original_name: str
+    parameter_id: str | None = None
+    canonical_name: str | None = None
+    value: float | None = None
+    value_text: str
+    unit: str
+    ref_original_text: str
+    status: ResultStatus
+    lab_flag: str
+    parse_status: ParseStatus
+    review_reasons: list[str]
+    source_page: int
+    source_position: int
+    source_method: ExtractionMethod
+    source_raw_text: str
+    can_confirm_parameter: bool
+
+
 class StoredExplanationNote(BaseModel):
     """Persisted interpretive explanation note stored in analysis_notes."""
 

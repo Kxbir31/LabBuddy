@@ -20,6 +20,9 @@ from database.schema import (
     CREATE_REPORT_EXPLANATIONS_INDEX,
     CREATE_REPORT_EXPLANATIONS_TABLE,
     CREATE_REPORTS_TABLE,
+    CREATE_RESULT_REVIEW_EVENTS_INDEXES,
+    CREATE_RESULT_REVIEW_EVENTS_TABLE,
+    CREATE_RESULT_REVIEW_EVENTS_TRIGGERS,
     CREATE_RESULTS_IMMUTABILITY_TRIGGER,
     CREATE_RESULTS_INDEXES,
     CREATE_RESULTS_TABLE,
@@ -31,7 +34,7 @@ from database.schema import (
     CREATE_USER_SESSIONS_TABLE,
     CREATE_USERS_TABLE,
     SCHEMA_VERSION,
-    V2_DDL_STATEMENTS,
+    V3_DDL_STATEMENTS,
 )
 from services.result_schemas import REASON_UNMAPPED_TEST_NAME
 from services.test_catalog import (
@@ -639,13 +642,17 @@ def _capture_v1_snapshot(connection: sqlite3.Connection) -> dict[str, Any]:
                 r["baseline_value_canonical"],
                 r["current_status"],
                 r["streak_length"],
+                r["first_abnormal_date"],
+                r["last_abnormal_date"],
                 r["watch_state"],
                 r["last_report_id"],
+                r["updated_at"],
             )
             for r in connection.execute(
                 f"SELECT user_id, {prof_col}, times_seen, times_abnormal, "
                 "baseline_value_canonical, current_status, streak_length, "
-                "watch_state, last_report_id FROM test_profiles "
+                "first_abnormal_date, last_abnormal_date, "
+                "watch_state, last_report_id, updated_at FROM test_profiles "
                 f"ORDER BY user_id, {prof_col};"
             ).fetchall()
         ],
@@ -742,6 +749,9 @@ def _reconcile_post_migration(
             r[6],
             r[7],
             r[8],
+            r[9],
+            r[10],
+            r[11],
         )
         for r in baseline["profiles"]
     )
@@ -754,13 +764,17 @@ def _reconcile_post_migration(
             r["baseline_value_canonical"],
             r["current_status"],
             r["streak_length"],
+            r["first_abnormal_date"],
+            r["last_abnormal_date"],
             r["watch_state"],
             r["last_report_id"],
+            r["updated_at"],
         )
         for r in connection.execute(
             "SELECT user_id, parameter_id, times_seen, times_abnormal, "
             "baseline_value_canonical, current_status, streak_length, "
-            "watch_state, last_report_id FROM test_profiles "
+            "first_abnormal_date, last_abnormal_date, "
+            "watch_state, last_report_id, updated_at FROM test_profiles "
             "ORDER BY user_id, parameter_id;"
         ).fetchall()
     ]
@@ -846,7 +860,7 @@ def _migrate_v1_to_v2(
             _rebuild_report_explanations_in_tx(connection)
 
             post_counts = _reconcile_post_migration(connection, baseline, mapping)
-            connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION};")
+            connection.execute("PRAGMA user_version = 2;")
             connection.commit()
         except Exception:
             connection.rollback()
@@ -856,7 +870,7 @@ def _migrate_v1_to_v2(
         wal_mode = enable_wal_mode(connection)
         return MigrationReport(
             from_version=1,
-            to_version=SCHEMA_VERSION,
+            to_version=2,
             seeded_parameters=seeded_count,
             mapped_legacy_ids=len(mapping),
             unmapped_legacy_ids=unmapped,
@@ -867,10 +881,44 @@ def _migrate_v1_to_v2(
         connection.close()
 
 
+def _migrate_v2_to_v3(db_path: Path) -> MigrationReport:
+    """Additively migrate a v2 SQLite database to v3 (result_review_events)."""
+    connection = open_connection(db_path)
+    try:
+        connection.execute("BEGIN IMMEDIATE;")
+        try:
+            connection.execute(CREATE_RESULT_REVIEW_EVENTS_TABLE)
+            for idx_sql in CREATE_RESULT_REVIEW_EVENTS_INDEXES:
+                connection.execute(idx_sql)
+            for trg_sql in CREATE_RESULT_REVIEW_EVENTS_TRIGGERS:
+                connection.execute(trg_sql)
+
+            fk_violations = connection.execute("PRAGMA foreign_key_check;").fetchall()
+            if fk_violations:
+                raise RuntimeError(
+                    f"Foreign key check failed during v2->v3 migration: {len(fk_violations)} violation(s)."
+                )
+
+            connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION};")
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+
+        wal_mode = enable_wal_mode(connection)
+        return MigrationReport(
+            from_version=2,
+            to_version=SCHEMA_VERSION,
+            wal_mode=wal_mode,
+        )
+    finally:
+        connection.close()
+
+
 def ensure_schema_and_migrate(
     db_path: Path, catalog: list[CatalogEntry] | None = None
 ) -> MigrationReport:
-    """Initialize a fresh DB at v2, migrate v1->v2 atomically, or verify v2."""
+    """Initialize a fresh DB at v3, migrate v1->v2->v3 sequentially, or verify v3."""
     connection = open_connection(db_path)
     try:
         current_version = int(
@@ -879,7 +927,7 @@ def ensure_schema_and_migrate(
         if current_version == 0:
             connection.execute("BEGIN IMMEDIATE;")
             try:
-                for stmt in V2_DDL_STATEMENTS:
+                for stmt in V3_DDL_STATEMENTS:
                     connection.execute(stmt)
                 seeded = seed_parameter_registry_in_tx(connection, catalog=catalog)
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION};")
@@ -911,6 +959,19 @@ def ensure_schema_and_migrate(
         connection.close()
 
     if current_version == 1:
-        return _migrate_v1_to_v2(db_path, catalog=catalog)
+        v2_rep = _migrate_v1_to_v2(db_path, catalog=catalog)
+        v3_rep = _migrate_v2_to_v3(db_path)
+        return MigrationReport(
+            from_version=1,
+            to_version=v3_rep.to_version,
+            seeded_parameters=v2_rep.seeded_parameters,
+            mapped_legacy_ids=v2_rep.mapped_legacy_ids,
+            unmapped_legacy_ids=v2_rep.unmapped_legacy_ids,
+            preserved_counts=v2_rep.preserved_counts,
+            wal_mode=v3_rep.wal_mode,
+        )
+
+    if current_version == 2:
+        return _migrate_v2_to_v3(db_path)
 
     raise RuntimeError(f"Unsupported schema version {current_version}.")

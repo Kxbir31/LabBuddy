@@ -2,7 +2,7 @@
 
 import sqlite3
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 CREATE_USERS_TABLE = """
 CREATE TABLE IF NOT EXISTS users (
@@ -289,7 +289,52 @@ CREATE_REPORT_EXPLANATIONS_INDEX = (
     "ON report_explanations(user_id, report_id, id DESC);"
 )
 
-V2_DDL_STATEMENTS = (
+CREATE_RESULT_REVIEW_EVENTS_TABLE = """
+CREATE TABLE IF NOT EXISTS result_review_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    result_id INTEGER NOT NULL REFERENCES results(id) ON DELETE CASCADE,
+    report_id INTEGER NOT NULL,
+    user_id TEXT NOT NULL,
+    previous_parameter_id TEXT REFERENCES parameter_registry(parameter_id) ON DELETE RESTRICT,
+    new_parameter_id TEXT NOT NULL REFERENCES parameter_registry(parameter_id) ON DELETE RESTRICT,
+    previous_parse_status TEXT NOT NULL CHECK (previous_parse_status IN ('VERIFIED', 'NEEDS_REVIEW')),
+    new_parse_status TEXT NOT NULL CHECK (new_parse_status IN ('VERIFIED', 'NEEDS_REVIEW')),
+    previous_review_reasons_json TEXT NOT NULL CHECK (json_valid(previous_review_reasons_json)),
+    new_review_reasons_json TEXT NOT NULL CHECK (json_valid(new_review_reasons_json)),
+    reviewer_note TEXT NOT NULL DEFAULT '',
+    reviewed_at TEXT NOT NULL,
+    FOREIGN KEY (report_id, user_id) REFERENCES reports(id, user_id) ON DELETE CASCADE
+);
+"""
+
+CREATE_RESULT_REVIEW_EVENTS_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_result_review_events_result "
+    "ON result_review_events(result_id, id DESC);",
+    "CREATE INDEX IF NOT EXISTS idx_result_review_events_user_report "
+    "ON result_review_events(user_id, report_id, reviewed_at DESC, id DESC);",
+)
+
+CREATE_RESULT_REVIEW_EVENTS_TRIGGERS = (
+    """
+CREATE TRIGGER IF NOT EXISTS enforce_review_event_result_report_match
+BEFORE INSERT ON result_review_events
+WHEN NOT EXISTS (
+    SELECT 1 FROM results WHERE id = NEW.result_id AND report_id = NEW.report_id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'result_review_events.result_id must belong to result_review_events.report_id.');
+END;
+""",
+    """
+CREATE TRIGGER IF NOT EXISTS prevent_review_event_updates
+BEFORE UPDATE ON result_review_events
+BEGIN
+    SELECT RAISE(ABORT, 'result_review_events records are append-only and cannot be updated.');
+END;
+""",
+)
+
+V3_DDL_STATEMENTS = (
     CREATE_USERS_TABLE,
     CREATE_USER_SESSIONS_TABLE,
     CREATE_USER_SESSIONS_INDEX,
@@ -310,14 +355,17 @@ V2_DDL_STATEMENTS = (
     CREATE_ANALYSIS_NOTES_TABLE,
     CREATE_REPORT_EXPLANATIONS_TABLE,
     CREATE_REPORT_EXPLANATIONS_INDEX,
+    CREATE_RESULT_REVIEW_EVENTS_TABLE,
+    *CREATE_RESULT_REVIEW_EVENTS_INDEXES,
+    *CREATE_RESULT_REVIEW_EVENTS_TRIGGERS,
 )
 
 
 def initialize_schema(connection: sqlite3.Connection) -> None:
-    """Create all v2 tables, indexes, and triggers, and record schema version."""
+    """Create all v3 tables, indexes, and triggers, and record schema version."""
     connection.execute("BEGIN IMMEDIATE;")
     try:
-        for statement in V2_DDL_STATEMENTS:
+        for statement in V3_DDL_STATEMENTS:
             connection.execute(statement)
         connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         connection.commit()

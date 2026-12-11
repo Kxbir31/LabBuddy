@@ -31,3 +31,15 @@ class DuplicateReportError(ReportIngestionError):
 
 class ReportNotFoundError(ReportIngestionError):
     """Raised when a requested report id does not exist in storage."""
+
+
+class ResultNotFoundError(ReportIngestionError):
+    """Raised when a requested result id does not exist in the owned report."""
+
+
+class InvalidParameterError(ReportIngestionError):
+    """Raised when a selected parameter_id is unknown or inactive."""
+
+
+class ResultResolutionConflictError(ReportIngestionError):
+    """Raised when a result is already verified or ineligible for parameter confirmation."""

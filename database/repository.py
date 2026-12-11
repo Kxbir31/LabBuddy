@@ -19,6 +19,8 @@ from database.models import (
     ParameterAliasEntry,
     ParameterRegistryEntry,
     ReportExplanationCreate,
+    ResultReviewEvent,
+    ReviewQueueItem,
     StoredExplanationNote,
     StoredReport,
     StoredReportExplanation,
@@ -29,19 +31,32 @@ from database.models import (
     TransitionRecord,
     UnitConversionEntry,
 )
-from services.errors import DuplicateReportError, ReportNotFoundError
+from memory.profile_builder import _filter_usable_history, build_test_profile
+from memory.transition_engine import build_transition
+from services.errors import (
+    DuplicateReportError,
+    InvalidParameterError,
+    ReportNotFoundError,
+    ResultNotFoundError,
+    ResultResolutionConflictError,
+)
 from services.result_schemas import (
+    REASON_AMBIGUOUS_TEST_NAME,
+    REASON_UNMAPPED_TEST_NAME,
     ExtractionMethod,
+    ParsedRange,
     ParsedResult,
     ParseOutcome,
     ParseStatus,
     RangeType,
     ResultStatus,
 )
+from services.result_validator import revalidate_with_confirmed_parameter
 from services.schemas import IngestedReport
 from services.test_catalog import (
     CatalogEntry,
     UnitAlias,
+    find_catalog_matches,
     normalize_test_name,
     normalize_unit_key,
 )
@@ -1437,6 +1452,38 @@ def _row_to_parameter_entry(row: sqlite3.Row) -> ParameterRegistryEntry:
         parameter_metadata=json.loads(row["parameter_metadata_json"]),
         created_at=datetime.datetime.fromisoformat(row["created_at"]),
         updated_at=datetime.datetime.fromisoformat(row["updated_at"]),
+    )
+
+
+def _can_confirm_parameter(
+    parameter_id: str | None,
+    parse_status: ParseStatus,
+    review_reasons: list[str],
+) -> bool:
+    """Return True if a result is eligible for Day 3A parameter-mapping confirmation."""
+    if parse_status != ParseStatus.NEEDS_REVIEW:
+        return False
+    return (
+        parameter_id is None
+        or REASON_UNMAPPED_TEST_NAME in review_reasons
+        or REASON_AMBIGUOUS_TEST_NAME in review_reasons
+    )
+
+
+def _row_to_review_event(row: sqlite3.Row) -> ResultReviewEvent:
+    return ResultReviewEvent(
+        id=row["id"],
+        result_id=row["result_id"],
+        report_id=row["report_id"],
+        user_id=row["user_id"],
+        previous_parameter_id=row["previous_parameter_id"],
+        new_parameter_id=row["new_parameter_id"],
+        previous_parse_status=ParseStatus(row["previous_parse_status"]),
+        new_parse_status=ParseStatus(row["new_parse_status"]),
+        previous_review_reasons=json.loads(row["previous_review_reasons_json"]),
+        new_review_reasons=json.loads(row["new_review_reasons_json"]),
+        reviewer_note=row["reviewer_note"],
+        reviewed_at=datetime.datetime.fromisoformat(row["reviewed_at"]),
     )
 
 
