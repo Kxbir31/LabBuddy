@@ -12,14 +12,14 @@ router = APIRouter(prefix="/api/v1/user", tags=["user"])
 
 
 @router.delete("/data", response_model=ApiResponse[UserDataResetData])
-def reset_user_data(
+async def reset_user_data(
     payload: UserDataResetRequest,
     current_user: StoredUser = Depends(get_current_user),
     current_token: str = Depends(get_current_token),
     auth_service: AuthService = Depends(get_auth_service),
 ) -> ApiResponse[UserDataResetData]:
-    """Permanently delete all reports, results, memory, and explanations for the caller."""
-    auth_service.reset_user_data(
+    """Permanently delete all chat sessions, reports, results, memory, and explanations for the caller."""
+    await auth_service.reset_user_data(
         user_id=current_user.id,
         current_token=current_token,
         confirm=payload.confirm,

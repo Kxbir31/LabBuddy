@@ -29,12 +29,23 @@ def get_repository(request: Request) -> ReportRepository:
     return request.app.state.repository
 
 
+def get_chat_session_service(request: Request) -> BaseSessionService:
+    """Provide the startup-initialized persistent ADK session service."""
+    return request.app.state.chat_session_service
+
+
 def get_auth_service(
+    request: Request,
     repository: ReportRepository = Depends(get_repository),
     app_settings: AppSettings = Depends(get_app_settings),
 ) -> AuthService:
-    """Provide AuthService configured with session TTL."""
-    return AuthService(repository, session_ttl_hours=app_settings.session_ttl_hours)
+    """Provide AuthService configured with session TTL and chat session store."""
+    chat_session_service = getattr(request.app.state, "chat_session_service", None)
+    return AuthService(
+        repository,
+        session_ttl_hours=app_settings.session_ttl_hours,
+        session_service=chat_session_service,
+    )
 
 
 def get_auth_rate_limiter(request: Request) -> AuthRateLimiter:
@@ -89,11 +100,6 @@ def get_analytics_service(
 ) -> AnalyticsService:
     """Provide AnalyticsService for dashboard and longitudinal analytics."""
     return AnalyticsService(repository=repository)
-
-
-def get_chat_session_service(request: Request) -> BaseSessionService:
-    """Provide the startup-initialized persistent ADK session service."""
-    return request.app.state.chat_session_service
 
 
 def get_chat_service(

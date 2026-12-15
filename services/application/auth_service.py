@@ -3,6 +3,7 @@
 import datetime
 import hashlib
 import hmac
+import logging
 import secrets
 import sqlite3
 import threading
@@ -10,14 +11,20 @@ import time
 import uuid
 from collections import deque
 
+from google.adk.sessions import BaseSessionService
+
+from agents.longitudinal_chat_agent import CHAT_APP_NAME
 from app.exceptions import (
     AuthenticationError,
     ConflictError,
     RateLimitError,
+    StorageOperationError,
     ValidationAppError,
 )
 from database.models import StoredUser
 from database.repository import ReportRepository
+
+logger = logging.getLogger(__name__)
 
 SCRYPT_N = 2**14
 SCRYPT_R = 8
@@ -68,10 +75,14 @@ class AuthService:
     """Handles registration, login, token verification, and logout."""
 
     def __init__(
-        self, repository: ReportRepository, session_ttl_hours: int = 24
+        self,
+        repository: ReportRepository,
+        session_ttl_hours: int = 24,
+        session_service: BaseSessionService | None = None,
     ) -> None:
         self.repository = repository
         self.session_ttl_hours = session_ttl_hours
+        self.session_service = session_service
 
     def register(
         self, email: str, password: str, full_name: str
@@ -139,7 +150,7 @@ class AuthService:
         if token and token.strip():
             self.repository.revoke_session(hash_session_token(token.strip()))
 
-    def reset_user_data(
+    async def reset_user_data(
         self,
         user_id: str,
         current_token: str,
@@ -147,15 +158,56 @@ class AuthService:
         confirm: bool,
         confirmation_phrase: str,
     ) -> None:
-        """Atomically delete all user workspace data while retaining account & current session."""
+        """Delete user chat sessions first, then atomically delete clinical data."""
         if not confirm or confirmation_phrase.strip() != "DELETE MY DATA":
             raise ValidationAppError(
                 "Explicit confirmation and typed phrase 'DELETE MY DATA' are required."
             )
-        self.repository.delete_all_user_data(
-            user_id,
-            keep_token_hash=hash_session_token(current_token.strip()),
-        )
+
+        if self.session_service is not None:
+            try:
+                listed = await self.session_service.list_sessions(
+                    app_name=CHAT_APP_NAME,
+                    user_id=user_id,
+                )
+                for sess in listed.sessions:
+                    await self.session_service.delete_session(
+                        app_name=CHAT_APP_NAME,
+                        user_id=user_id,
+                        session_id=sess.id,
+                    )
+                remaining = await self.session_service.list_sessions(
+                    app_name=CHAT_APP_NAME,
+                    user_id=user_id,
+                )
+                if remaining.sessions:
+                    raise RuntimeError("Chat sessions remained after deletion.")
+            except Exception as exc:
+                logger.error(
+                    "Chat session deletion failed during user data reset (user_id=%s): %s",
+                    user_id,
+                    type(exc).__name__,
+                )
+                raise StorageOperationError(
+                    "Unable to delete conversation history right now. Clinical data was not modified; please try again.",
+                    error_code="chat_deletion_failed",
+                ) from exc
+
+        try:
+            self.repository.delete_all_user_data(
+                user_id,
+                keep_token_hash=hash_session_token(current_token.strip()),
+            )
+        except Exception as exc:
+            logger.error(
+                "Clinical data deletion failed during user data reset (user_id=%s): %s",
+                user_id,
+                type(exc).__name__,
+            )
+            raise StorageOperationError(
+                "Conversation history was deleted, but clinical data deletion failed. Please retry.",
+                error_code="clinical_deletion_failed",
+            ) from exc
 
     def _issue_session(self, user_id: str) -> tuple[str, datetime.datetime]:
         token = secrets.token_urlsafe(32)

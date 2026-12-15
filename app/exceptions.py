@@ -81,6 +81,13 @@ class RateLimitError(AppError):
     error_code = "rate_limit_exceeded"
 
 
+class StorageOperationError(AppError):
+    """Raised when a persistent storage operation fails recoverably."""
+
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    error_code = "storage_operation_failed"
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """Attach centralized JSON exception handlers without exposing stack traces."""
 
