@@ -8,8 +8,10 @@ import pytest
 from fastapi.testclient import TestClient
 from google.adk.agents import LlmAgent
 from google.adk.models.base_llm import BaseLlm
-from reportlab.lib.pagesizes import letter
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4, letter
 from reportlab.pdfgen import canvas
+from reportlab.platypus import Table, TableStyle
 
 from app.config import AppSettings
 from app.dependencies import get_ai_settings, get_chat_service
@@ -359,6 +361,30 @@ def test_production_secret_key_validation_and_dev_fallback(
     assert len(valid_prod.secret_key) == 40
 
 
+def _make_table_pdf(
+    table_rows: list[list[str]],
+    *,
+    extra_lines: list[str] | None = None,
+    date_line: str = "Report Date: 10/01/2026",
+) -> bytes:
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
+    c.setFont("Helvetica", 11)
+    c.drawString(50, 780, "City Diagnostics Lab")
+    c.drawString(50, 760, date_line)
+    y = 735
+    for line in extra_lines or []:
+        c.drawString(50, y, line)
+        y -= 16
+    if table_rows:
+        t = Table(table_rows, colWidths=[140, 80, 80, 140])
+        t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 1, colors.black)]))
+        t.wrapOn(c, 440, 400)
+        t.drawOn(c, 50, 560)
+    c.save()
+    return buf.getvalue()
+
+
 def test_report_summary_exposes_verified_needs_review_and_unparsed_counts(
     tmp_path: Path,
 ) -> None:
@@ -374,16 +400,16 @@ def test_report_summary_exposes_verified_needs_review_and_unparsed_counts(
         headers = {"Authorization": f"Bearer {reg.json()['data']['access_token']}"}
 
         # Report 1: clean processed report (only Hemoglobin -> VERIFIED, 0 unparsed rows).
-        pdf_clean = _build_digital_pdf(
+        pdf_clean = _make_table_pdf(
             [
-                "City Diagnostics Lab",
-                "Hemoglobin 14.0 g/dL 13.0 - 17.0",
-            ]
+                ["Test", "Result", "Unit", "Reference Range"],
+                ["Hemoglobin", "14.0", "g/dL", "13.0 - 17.0"],
+            ],
+            date_line="Report Date: 10/01/2026",
         )
         up_clean = client.post(
             "/api/v1/reports/upload",
             headers=headers,
-            data={"report_date": "2026-03-01"},
             files={"file": ("clean.pdf", pdf_clean, "application/pdf")},
         )
         assert up_clean.status_code == 201
@@ -394,15 +420,15 @@ def test_report_summary_exposes_verified_needs_review_and_unparsed_counts(
         assert clean_rep["needs_review_count"] == 0
         assert clean_rep["unparsed_row_count"] == 0
 
-        # Report 2: mixed report (1 verified + 1 unmapped NEEDS_REVIEW + 1 unparsed row hint).
-        pdf_mixed = _build_digital_pdf(
+        # Report 2: mixed report (1 verified + 1 unmapped NEEDS_REVIEW + 1 unparsed row).
+        pdf_mixed = _make_table_pdf(
             [
-                "City Diagnostics Lab",
-                "Report Date: 15/02/2026",
-                "Hemoglobin 13.2 g/dL 13.0 - 17.0",
-                "Unknown Marker Alpha 55.0 mg/dL 10 - 40",
-                "Unparsed Garbled 999 / / / ---",
-            ]
+                ["Test", "Result", "Unit", "Reference Range"],
+                ["Hemoglobin", "13.2", "g/dL", "13.0 - 17.0"],
+                ["Unknown Marker Alpha", "55.0", "mg/dL", "10 - 40"],
+                ["Unparsed Garbled Row", "###", "??", "---"],
+            ],
+            date_line="Report Date: 15/02/2026",
         )
         up_mixed = client.post(
             "/api/v1/reports/upload",
@@ -443,16 +469,22 @@ def test_report_summary_exposes_verified_needs_review_and_unparsed_counts(
         assert det_summary["verified_count"] == 1
         assert det_summary["needs_review_count"] == mixed_rep["needs_review_count"]
 
-        # Simulate malformed extraction_metadata_json -> must degrade safely to unparsed_row_count=0.
+        # Simulate malformed metadata payload shape -> must degrade safely to unparsed_row_count=0.
         with sqlite3.connect(db_path) as conn:
             conn.execute(
                 "UPDATE reports SET extraction_metadata_json = ? WHERE id = ?;",
-                ("{not-valid-json", mixed_rep["id"]),
+                ('{"unparsed_rows": "corrupt", "unparsed_row_count": true}', mixed_rep["id"]),
             )
             conn.commit()
         safe_list = client.get("/api/v1/reports", headers=headers)
         assert safe_list.status_code == 200
         assert safe_list.json()["data"]["items"][0]["unparsed_row_count"] == 0
+
+        from services.application.report_service import ReportAppService
+
+        assert ReportAppService._extract_unparsed_row_count(None) == 0
+        assert ReportAppService._extract_unparsed_row_count(["unexpected"]) == 0
+        assert ReportAppService._extract_unparsed_row_count({"unparsed_row_count": -5}) == 0
 
         # Verify repository batch helper handles empty parameter list and returns counts matching history.
         repo = app.state.repository
