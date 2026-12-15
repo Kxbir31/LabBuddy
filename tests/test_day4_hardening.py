@@ -260,3 +260,100 @@ def test_dual_database_reset_failure_preserves_safety_and_retry(
         assert retry_ok.status_code == 200
         assert retry_ok.json()["data"]["reset_completed"] is True
         assert client.get("/api/v1/reports", headers=headers).json()["data"]["items"] == []
+
+
+def test_health_readiness_for_dual_databases_and_recovery(tmp_path: Path) -> None:
+    """Health checks cover uninitialized chat DB, initialized both DBs, failures, and recovery."""
+    db_path = tmp_path / "lab.db"
+    app = create_app(AppSettings(database_path=str(db_path), environment="test"))
+    chat_db_path = app.state.chat_session_db_path
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        # 1) Chat database not yet initialized -> healthy & uninitialized without creating file.
+        h1 = client.get("/api/v1/health")
+        assert h1.status_code == 200
+        assert h1.json()["data"]["status"] == "healthy"
+        assert h1.json()["data"]["database"] == "ok"
+        assert h1.json()["data"]["chat_database"] == "uninitialized"
+        assert not chat_db_path.exists()
+
+        # 2) Initialize chat DB by registering & creating a chat session -> both DBs ok.
+        reg = client.post(
+            "/api/v1/auth/register",
+            json={"email": "h@example.com", "password": "Password123!", "full_name": "Health"},
+        )
+        headers = {"Authorization": f"Bearer {reg.json()['data']['access_token']}"}
+        assert client.post("/api/v1/chat/sessions", headers=headers).status_code == 201
+        assert chat_db_path.is_file()
+
+        h2 = client.get("/api/v1/health")
+        assert h2.status_code == 200
+        assert h2.json()["data"]["database"] == "ok"
+        assert h2.json()["data"]["chat_database"] == "ok"
+
+        # 3) Chat database unavailable (corrupt file) -> 503 degraded; restore -> 200.
+        valid_chat_bytes = chat_db_path.read_bytes()
+        chat_db_path.write_bytes(b"not a valid sqlite file")
+        h3 = client.get("/api/v1/health")
+        assert h3.status_code == 503
+        assert h3.json()["success"] is False
+        assert h3.json()["data"]["status"] == "degraded"
+        assert h3.json()["data"]["chat_database"] == "unavailable"
+        assert h3.json()["data"]["database"] == "ok"
+
+        chat_db_path.write_bytes(valid_chat_bytes)
+        h4 = client.get("/api/v1/health")
+        assert h4.status_code == 200
+        assert h4.json()["data"]["chat_database"] == "ok"
+
+        # 4) Clinical database unavailable (removed) -> 503 without creating empty 0-byte file; restore -> 200.
+        valid_clin_bytes = db_path.read_bytes()
+        db_path.unlink()
+        h5 = client.get("/api/v1/health")
+        assert h5.status_code == 503
+        assert h5.json()["data"]["status"] == "degraded"
+        assert h5.json()["data"]["database"] == "unavailable"
+        assert not db_path.exists()
+
+        db_path.write_bytes(valid_clin_bytes)
+        h6 = client.get("/api/v1/health")
+        assert h6.status_code == 200
+        assert h6.json()["data"]["status"] == "healthy"
+        assert h6.json()["data"]["database"] == "ok"
+
+
+def test_production_secret_key_validation_and_dev_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Production rejects missing/default/short SECRET_KEY without leaking; dev generates ephemeral."""
+    monkeypatch.delenv("SECRET_KEY", raising=False)
+    for bad_secret in (
+        "",
+        "replace_with_a_long_random_secret_in_production",
+        "changeme",
+        "too-short-secret-value",
+    ):
+        with pytest.raises(ValueError) as exc_info:
+            AppSettings(
+                _env_file=None,
+                environment="production",
+                database_path=str(tmp_path / "p.db"),
+                secret_key=bad_secret,
+            )
+        if bad_secret:
+            assert bad_secret not in str(exc_info.value)
+
+    dev_settings = AppSettings(
+        _env_file=None,
+        environment="development",
+        database_path=str(tmp_path / "dev.db"),
+    )
+    assert len(dev_settings.secret_key) >= 32
+
+    valid_prod = AppSettings(
+        _env_file=None,
+        environment="production",
+        database_path=str(tmp_path / "ok.db"),
+        secret_key="x" * 40,
+    )
+    assert len(valid_prod.secret_key) == 40
