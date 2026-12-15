@@ -118,8 +118,9 @@ export function UploadPage({ onUploaded }: UploadPageProps) {
                   </div>
                   <div className="text-xs mt-0.5 tabular-nums">
                     Report date: {result.report.report_date} ·{" "}
+                    <span>{result.extracted_count} extracted</span> (
                     <span>{verifiedCount} verified</span> ·{" "}
-                    <span>{needsReviewCount} needs review</span>
+                    <span>{needsReviewCount} needs review</span>)
                     {unparsedCount > 0 ? ` · ${unparsedCount} unparsed row(s)` : ""}
                   </div>
                 </div>
