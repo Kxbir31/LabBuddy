@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { CheckCircle2, ShieldCheck } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ClipboardCheck, ShieldCheck } from "lucide-react";
 import { uploadWithProgress } from "../api/client";
 import type { NavRoute } from "../components/AppShell";
 import { Button } from "../components/Button";
@@ -88,42 +88,70 @@ export function UploadPage({ onUploaded }: UploadPageProps) {
 
         {error ? <ErrorState message={error} /> : null}
 
-        {result ? (
-          <div
-            role="status"
-            className="rounded-xl border border-[#C5D8C9] bg-[var(--status-normal-bg)] p-4 text-sm text-[var(--status-normal-text)] space-y-3"
-          >
-            <div className="flex items-start gap-2.5">
-              <CheckCircle2 className="w-5 h-5 mt-0.5 shrink-0" aria-hidden="true" />
-              <div>
-                <div className="font-semibold">
-                  Processed {result.report.file_name}
-                </div>
-                <div className="text-xs mt-0.5">
-                  Report date: {result.report.report_date} · {result.extracted_count} verified result(s) extracted
-                  {result.unparsed_row_count > 0
-                    ? ` · ${result.unparsed_row_count} unparsed row(s)`
-                    : ""}
+        {result ? (() => {
+          const verifiedCount = result.report.verified_count ?? 0;
+          const needsReviewCount = result.report.needs_review_count ?? 0;
+          const unparsedCount =
+            result.unparsed_row_count ?? result.report.unparsed_row_count ?? 0;
+          const requiresReview =
+            result.processing_status === "needs_review" ||
+            needsReviewCount > 0 ||
+            unparsedCount > 0;
+          return (
+            <div
+              role="status"
+              className={`rounded-xl border p-4 text-sm space-y-3 ${
+                requiresReview
+                  ? "border-[#E6CE9E] bg-[var(--status-borderline-bg)] text-[var(--status-borderline-text)]"
+                  : "border-[#C5D8C9] bg-[var(--status-normal-bg)] text-[var(--status-normal-text)]"
+              }`}
+            >
+              <div className="flex items-start gap-2.5">
+                {requiresReview ? (
+                  <AlertTriangle className="w-5 h-5 mt-0.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <CheckCircle2 className="w-5 h-5 mt-0.5 shrink-0" aria-hidden="true" />
+                )}
+                <div>
+                  <div className="font-semibold">
+                    {requiresReview ? "Needs Review" : "Processed"}: {result.report.file_name}
+                  </div>
+                  <div className="text-xs mt-0.5 tabular-nums">
+                    Report date: {result.report.report_date} ·{" "}
+                    <span>{verifiedCount} verified</span> ·{" "}
+                    <span>{needsReviewCount} needs review</span>
+                    {unparsedCount > 0 ? ` · ${unparsedCount} unparsed row(s)` : ""}
+                  </div>
                 </div>
               </div>
+              <div className="flex flex-wrap gap-2">
+                {requiresReview ? (
+                  <Button
+                    size="sm"
+                    onClick={() => onUploaded(result.report.id, "review")}
+                  >
+                    <ClipboardCheck className="w-4 h-4 mr-1.5" aria-hidden="true" />
+                    Review Unresolved Items
+                  </Button>
+                ) : null}
+                <Button
+                  size="sm"
+                  variant={requiresReview ? "secondary" : "primary"}
+                  onClick={() => onUploaded(result.report.id, "reports")}
+                >
+                  Open Report Results
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => onUploaded(result.report.id, "explanations")}
+                >
+                  Generate AI Explanation
+                </Button>
+              </div>
             </div>
-            <div className="flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                onClick={() => onUploaded(result.report.id, "reports")}
-              >
-                Open Report Results
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => onUploaded(result.report.id, "explanations")}
-              >
-                Generate AI Explanation
-              </Button>
-            </div>
-          </div>
-        ) : null}
+          );
+        })() : null}
       </Card>
 
       <div className="flex items-start gap-2 text-xs text-[var(--text-secondary)]">

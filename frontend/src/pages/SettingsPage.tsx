@@ -117,9 +117,15 @@ export function SettingsPage({ user, onLogout, onDataReset }: SettingsPageProps)
                 </dd>
               </div>
               <div className="flex justify-between gap-4 border-b border-[var(--border-subtle)] pb-2">
-                <dt className="text-[var(--text-secondary)]">Database</dt>
+                <dt className="text-[var(--text-secondary)]">Clinical Database</dt>
                 <dd className="font-medium m-0">{health.database}</dd>
               </div>
+              {health.chat_database ? (
+                <div className="flex justify-between gap-4 border-b border-[var(--border-subtle)] pb-2">
+                  <dt className="text-[var(--text-secondary)]">Chat Session Database</dt>
+                  <dd className="font-medium m-0">{health.chat_database}</dd>
+                </div>
+              ) : null}
               <div className="flex justify-between gap-4">
                 <dt className="text-[var(--text-secondary)]">AI Explanation Service</dt>
                 <dd className="font-medium m-0">
@@ -137,7 +143,7 @@ export function SettingsPage({ user, onLogout, onDataReset }: SettingsPageProps)
       <Card padding="lg" className="space-y-4">
         <h2 className="text-lg font-display font-medium m-0">Data Management</h2>
         <p className="text-sm text-[var(--text-secondary)] m-0 leading-relaxed">
-          Resetting your LabBuddy data will permanently delete all uploaded reports, extracted laboratory values, historical memory, and AI explanations. This action cannot be undone.
+          Resetting your LabBuddy data will permanently delete all uploaded reports, extracted laboratory values, historical memory, AI explanations, and Ask LabBuddy conversation history. This action cannot be undone.
         </p>
 
         {resetMsg ? (

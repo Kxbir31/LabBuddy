@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Activity, AlertTriangle, FileSpreadsheet, FlaskConical, UploadCloud } from "lucide-react";
+import { Activity, AlertTriangle, ClipboardCheck, FileSpreadsheet, FlaskConical, UploadCloud } from "lucide-react";
 import { apiFetch } from "../api/client";
 import type { NavRoute } from "../components/AppShell";
 import { Button } from "../components/Button";
@@ -10,7 +10,7 @@ import { PageHeader } from "../components/PageHeader";
 import { EmptyState, ErrorState, LoadingState, MedicalDisclaimer } from "../components/States";
 import { StatusChip } from "../components/StatusChip";
 import { TrendChartCard } from "../components/TrendChartCard";
-import type { DashboardData, ReportExplanationListItem, UserPublic } from "../types/api";
+import type { DashboardData, ReportExplanationListItem, ReviewQueueData, UserPublic } from "../types/api";
 
 interface DashboardPageProps {
   user: UserPublic;
@@ -27,6 +27,7 @@ export function DashboardPage({
 }: DashboardPageProps) {
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [recentReports, setRecentReports] = useState<ReportExplanationListItem[]>([]);
+  const [reviewQueue, setReviewQueue] = useState<ReviewQueueData | null>(null);
   const [showAllTrends, setShowAllTrends] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -35,12 +36,16 @@ export function DashboardPage({
     setLoading(true);
     setError(null);
     try {
-      const [dash, reps] = await Promise.all([
+      const [dash, reps, queue] = await Promise.all([
         apiFetch<DashboardData>("/api/v1/analytics/dashboard"),
         apiFetch<ReportExplanationListItem[]>("/api/v1/explanations/reports"),
+        apiFetch<ReviewQueueData>("/api/v1/reports/review/queue?page=1&page_size=1").catch(
+          () => null
+        ),
       ]);
       setDashboard(dash);
       setRecentReports(reps.slice(0, 5));
+      setReviewQueue(queue);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load dashboard.");
     } finally {
@@ -107,6 +112,34 @@ export function DashboardPage({
               icon={<Activity className="w-4 h-4" aria-hidden="true" />}
             />
           </div>
+
+          {reviewQueue &&
+          ((reviewQueue.reports_needing_review ?? 0) > 0 ||
+            (reviewQueue.pagination?.total ?? 0) > 0) ? (
+            <Card
+              padding="md"
+              className="border-[#E6CE9E] bg-[var(--status-borderline-bg)] text-[var(--status-borderline-text)]"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 text-sm">
+                  <ClipboardCheck className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+                  <div>
+                    <div className="font-semibold">
+                      Pending Human Review ({reviewQueue.reports_needing_review} report
+                      {reviewQueue.reports_needing_review === 1 ? "" : "s"})
+                    </div>
+                    <div className="text-xs mt-0.5 tabular-nums">
+                      {reviewQueue.pagination.total} unresolved observation(s) ·{" "}
+                      {reviewQueue.mappable_count} awaiting parameter confirmation before entering verified longitudinal trends.
+                    </div>
+                  </div>
+                </div>
+                <Button size="sm" onClick={() => onNavigate("review")}>
+                  Review Unresolved Items
+                </Button>
+              </div>
+            </Card>
+          ) : null}
 
           {dashboard.total_reports === 0 ? (
             <EmptyState

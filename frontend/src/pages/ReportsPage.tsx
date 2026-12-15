@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Sparkles, Trash2, UploadCloud } from "lucide-react";
+import { ClipboardCheck, Sparkles, Trash2, UploadCloud } from "lucide-react";
 import { apiFetch } from "../api/client";
 import type { NavRoute } from "../components/AppShell";
 import { Button } from "../components/Button";
@@ -95,7 +95,7 @@ export function ReportsPage({
     <div className="space-y-6">
       <PageHeader
         title="Lab Reports & Results"
-        subtitle="Inspect uploaded laboratory reports, review verified measurements sorted with abnormal findings first, or manage inclusion in longitudinal tracking."
+        subtitle="Inspect uploaded laboratory reports, distinguish verified measurements from items needing review, and manage inclusion in longitudinal tracking."
         actions={
           <Button onClick={() => onNavigate("upload")}>
             <UploadCloud className="w-4 h-4" aria-hidden="true" />
@@ -126,7 +126,8 @@ export function ReportsPage({
                   <tr className="border-b border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] uppercase">
                     <th className="py-2 pr-3">File</th>
                     <th className="py-2 px-3">Date</th>
-                    <th className="py-2 px-3">Results</th>
+                    <th className="py-2 px-3">Status</th>
+                    <th className="py-2 px-3">Observations</th>
                     <th className="py-2 px-3">Tracking</th>
                     <th className="py-2 pl-3 text-right">Actions</th>
                   </tr>
@@ -134,6 +135,13 @@ export function ReportsPage({
                 <tbody>
                   {reports.map((rep) => {
                     const isSelected = selectedReportId === rep.id;
+                    const verifiedCount = rep.verified_count ?? 0;
+                    const needsReviewCount = rep.needs_review_count ?? 0;
+                    const unparsedCount = rep.unparsed_row_count ?? 0;
+                    const isNeedsReview =
+                      rep.processing_status === "needs_review" ||
+                      needsReviewCount > 0 ||
+                      unparsedCount > 0;
                     return (
                       <tr
                         key={rep.id}
@@ -159,8 +167,26 @@ export function ReportsPage({
                         <td className="py-2.5 px-3 tabular-nums text-[var(--text-secondary)]">
                           {rep.report_date}
                         </td>
-                        <td className="py-2.5 px-3 tabular-nums">
-                          {rep.result_count} ({rep.abnormal_count} abnormal)
+                        <td className="py-2.5 px-3">
+                          <span
+                            className={`inline-block px-2.5 py-0.5 rounded-full text-xs font-medium border ${
+                              isNeedsReview
+                                ? "bg-[var(--status-borderline-bg)] text-[var(--status-borderline-text)] border-[#E6CE9E]"
+                                : "bg-[var(--status-normal-bg)] text-[var(--status-normal-text)] border-[#C5D8C9]"
+                            }`}
+                          >
+                            {isNeedsReview ? "Needs Review" : "Processed"}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 tabular-nums text-xs">
+                          <div>
+                            <span>{verifiedCount} verified</span> ·{" "}
+                            <span>{needsReviewCount} needs review</span>
+                          </div>
+                          <div className="text-[var(--text-secondary)]">
+                            {rep.abnormal_count} abnormal
+                            {unparsedCount > 0 ? ` · ${unparsedCount} unparsed` : ""}
+                          </div>
                         </td>
                         <td className="py-2.5 px-3">
                           <span
@@ -175,6 +201,18 @@ export function ReportsPage({
                         </td>
                         <td className="py-2.5 pl-3">
                           <div className="flex items-center justify-end gap-2">
+                            {isNeedsReview ? (
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => {
+                                  onSelectReport(rep.id);
+                                  onNavigate("review");
+                                }}
+                              >
+                                Review
+                              </Button>
+                            ) : null}
                             <Button
                               size="sm"
                               variant="secondary"
@@ -222,37 +260,63 @@ export function ReportsPage({
           {/* Selected Report Detail */}
           {loadingDetail ? <LoadingState message="Loading report measurements..." /> : null}
 
-          {!loadingDetail && detail ? (
-            <Card padding="lg" className="space-y-5">
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 border-b border-[var(--border-subtle)]">
-                <div>
-                  <h2 className="text-xl font-display font-medium m-0">
-                    {detail.report.file_name}
-                  </h2>
-                  <p className="text-xs text-[var(--text-secondary)] mt-1 mb-0">
-                    Report Date: {detail.report.report_date} ·{" "}
-                    {detail.report.is_excluded ? "Excluded from longitudinal tracking" : "Active in tracking"} ·{" "}
-                    <span className="tabular-nums">{detail.extracted_results.length}</span> verified test(s) ·{" "}
-                    <span className="tabular-nums">{detail.report.abnormal_count}</span> abnormal
-                  </p>
+          {!loadingDetail && detail ? (() => {
+            const detailVerified = detail.report.verified_count ?? 0;
+            const detailNeedsReview = detail.report.needs_review_count ?? 0;
+            const detailUnparsed = detail.report.unparsed_row_count ?? 0;
+            const detailRequiresReview =
+              detail.report.processing_status === "needs_review" ||
+              detailNeedsReview > 0 ||
+              detailUnparsed > 0;
+            return (
+              <Card padding="lg" className="space-y-5">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 border-b border-[var(--border-subtle)]">
+                  <div>
+                    <h2 className="text-xl font-display font-medium m-0">
+                      {detail.report.file_name}
+                    </h2>
+                    <p className="text-xs text-[var(--text-secondary)] mt-1 mb-0">
+                      Report Date: {detail.report.report_date} ·{" "}
+                      {detailRequiresReview ? "Needs Review" : "Processed"} ·{" "}
+                      {detail.report.is_excluded ? "Excluded from longitudinal tracking" : "Active in tracking"} ·{" "}
+                      <span className="tabular-nums">{detailVerified}</span> verified ·{" "}
+                      <span className="tabular-nums">{detailNeedsReview}</span> needs review ·{" "}
+                      <span className="tabular-nums">{detailUnparsed}</span> unparsed ·{" "}
+                      <span className="tabular-nums">{detail.report.abnormal_count}</span> abnormal
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {detailRequiresReview ? (
+                      <Button
+                        variant="secondary"
+                        onClick={() => {
+                          onSelectReport(detail.report.id);
+                          onNavigate("review");
+                        }}
+                      >
+                        <ClipboardCheck className="w-4 h-4" aria-hidden="true" />
+                        <span>Review Unresolved Items</span>
+                      </Button>
+                    ) : null}
+                    {!detail.report.is_excluded ? (
+                      <Button onClick={() => onOpenExplanations(detail.report.id)}>
+                        <Sparkles className="w-4 h-4" aria-hidden="true" />
+                        <span>View AI Explanation</span>
+                      </Button>
+                    ) : null}
+                  </div>
                 </div>
-                {!detail.report.is_excluded ? (
-                  <Button onClick={() => onOpenExplanations(detail.report.id)}>
-                    <Sparkles className="w-4 h-4" aria-hidden="true" />
-                    <span>View AI Explanation</span>
-                  </Button>
-                ) : null}
-              </div>
 
-              {detail.extracted_results.length === 0 ? (
-                <p className="text-sm text-[var(--text-secondary)] m-0">
-                  No verified laboratory measurements were extracted from this report.
-                </p>
-              ) : (
-                <ResultTable results={detail.extracted_results} sortAbnormalFirst />
-              )}
-            </Card>
-          ) : null}
+                {detail.extracted_results.length === 0 ? (
+                  <p className="text-sm text-[var(--text-secondary)] m-0">
+                    No extracted laboratory measurements were recorded in this report.
+                  </p>
+                ) : (
+                  <ResultTable results={detail.extracted_results} sortAbnormalFirst />
+                )}
+              </Card>
+            );
+          })() : null}
         </div>
       ) : null}
 

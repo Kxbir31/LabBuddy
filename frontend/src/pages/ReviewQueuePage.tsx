@@ -175,6 +175,22 @@ export function ReviewQueuePage({
 
       {error ? <ErrorState message={error} onRetry={() => void loadQueue(selectedReportId)} /> : null}
 
+      {selectedReportId !== null ? (
+        <Card className="border-[var(--accent-border)] bg-[var(--accent-surface)]/45">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-primary)]">
+            <span>
+              Filtered to{" "}
+              <strong>
+                {reportDetail ? `${reportDetail.report.file_name} (Report #${selectedReportId})` : `Report #${selectedReportId}`}
+              </strong>
+            </span>
+            <Button size="sm" variant="ghost" onClick={() => onSelectReport(null)}>
+              Clear Report Filter
+            </Button>
+          </div>
+        </Card>
+      ) : null}
+
       {reportDetail && reportDetail.unparsed_rows.length > 0 ? (
         <Card className="border-[#E6CE9E] bg-[var(--status-borderline-bg)]">
           <div className="flex items-start gap-2.5 text-sm text-[var(--status-borderline-text)]">

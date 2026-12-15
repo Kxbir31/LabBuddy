@@ -249,6 +249,14 @@ export function ChatPage({ onNavigate }: ChatPageProps) {
                     >
                       {msg.content}
                     </div>
+                    {!isUser && meta && meta.grounding_status === "WARNING" ? (
+                      <div
+                        role="status"
+                        className="text-[11px] font-medium text-[var(--status-borderline-text)] bg-[var(--status-borderline-bg)] border border-[#E6CE9E] rounded-md px-2 py-0.5 mt-1 max-w-[85%]"
+                      >
+                        Grounding notice: Response was adjusted to remain grounded in verified SQLite records.
+                      </div>
+                    ) : null}
                     {!isUser && meta && (meta.limitations?.length || meta.tool_names?.length) ? (
                       <div className="text-[11px] text-[var(--text-secondary)] mt-1 max-w-[85%]">
                         {meta.tool_names?.length ? `Sources: ${meta.tool_names.join(", ")}` : ""}

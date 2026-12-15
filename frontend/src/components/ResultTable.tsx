@@ -42,6 +42,11 @@ function ResultRow({ item }: { item: LabResultViewerItem }) {
               aria-hidden="true"
             />
             <span>{item.display_name}</span>
+            {item.parse_status === "NEEDS_REVIEW" ? (
+              <span className="inline-block px-2 py-0.5 rounded-full text-[11px] font-medium border bg-[var(--status-borderline-bg)] text-[var(--status-borderline-text)] border-[#E6CE9E]">
+                Needs Review
+              </span>
+            ) : null}
           </div>
         </td>
         <td className="py-3 px-3 text-sm text-right font-semibold tabular-nums text-[var(--text-primary)]">
