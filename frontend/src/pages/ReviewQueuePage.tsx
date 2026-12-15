@@ -230,7 +230,7 @@ export function ReviewQueuePage({
 
       {loading ? (
         <LoadingState message="Loading unresolved laboratory results..." />
-      ) : !queue || queue.items.length === 0 ? (
+      ) : error ? null : !queue || queue.items.length === 0 ? (
         <EmptyState
           title="No unresolved results"
           description="All extracted laboratory results in this scope are verified."
