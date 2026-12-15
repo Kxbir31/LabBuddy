@@ -37,6 +37,7 @@ def _configure_logging(level_name: str) -> None:
 def create_app(app_settings: AppSettings | None = None) -> FastAPI:
     """Create and configure the LabBuddy FastAPI application."""
     settings = app_settings or get_app_settings()
+    settings.validate_secret_configuration()
     _configure_logging(settings.log_level)
 
     # Ensure database schema exists once at startup and share repository instance.

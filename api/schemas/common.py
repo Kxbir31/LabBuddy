@@ -48,4 +48,5 @@ class HealthData(BaseModel):
     version: str
     environment: str
     database: str
+    chat_database: str = "uninitialized"
     ai_configured: bool

@@ -37,6 +37,7 @@ def test_production_settings_and_database_initialization(
     monkeypatch.setenv("MAX_UPLOAD_SIZE_MB", "10")
     monkeypatch.setenv("SESSION_TTL_HOURS", "12")
     monkeypatch.setenv("LOG_LEVEL", "WARNING")
+    monkeypatch.setenv("SECRET_KEY", "a-very-long-random-production-secret-key-at-least-32-chars")
 
     settings = AppSettings(_env_file=None)
     assert settings.environment == "production"

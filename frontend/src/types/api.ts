@@ -24,6 +24,7 @@ export interface AuthTokenData {
 export interface HealthData {
   status: string;
   database: string;
+  chat_database?: string;
   environment: string;
   app_name: string;
   version: string;
