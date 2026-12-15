@@ -523,6 +523,115 @@ class ReportRepository:
         finally:
             connection.close()
 
+    def list_reports_paginated_with_counts(
+        self,
+        user_id: str,
+        *,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> tuple[list[tuple[StoredReport, dict[str, int]]], int]:
+        """Return one page of user-owned reports (newest first) with aggregated observation counts."""
+        offset = max(0, (page - 1) * page_size)
+        connection = open_connection(self.db_path)
+        try:
+            total = int(
+                connection.execute(
+                    "SELECT COUNT(*) FROM reports WHERE user_id = ?;",
+                    (user_id,),
+                ).fetchone()[0]
+            )
+            if total == 0:
+                return [], 0
+            report_rows = connection.execute(
+                "SELECT * FROM reports WHERE user_id = ? "
+                "ORDER BY report_date DESC, id DESC LIMIT ? OFFSET ?;",
+                (user_id, page_size, offset),
+            ).fetchall()
+            reports = [_row_to_report(row) for row in report_rows]
+            counts_by_report: dict[int, dict[str, int]] = {}
+            if reports:
+                placeholders = ",".join("?" for _ in reports)
+                agg_rows = connection.execute(
+                    f"SELECT report_id, "
+                    f"COUNT(*) AS result_count, "
+                    f"COALESCE(SUM(CASE WHEN parse_status = 'VERIFIED' THEN 1 ELSE 0 END), 0) AS verified_count, "
+                    f"COALESCE(SUM(CASE WHEN parse_status = 'NEEDS_REVIEW' THEN 1 ELSE 0 END), 0) AS needs_review_count, "
+                    f"COALESCE(SUM(CASE WHEN status IN ('LOW', 'HIGH') THEN 1 ELSE 0 END), 0) AS abnormal_count, "
+                    f"COALESCE(SUM(CASE WHEN status = 'UNKNOWN' THEN 1 ELSE 0 END), 0) AS unknown_count "
+                    f"FROM results WHERE report_id IN ({placeholders}) GROUP BY report_id;",
+                    tuple(rep.id for rep in reports),
+                ).fetchall()
+                for row in agg_rows:
+                    counts_by_report[int(row["report_id"])] = {
+                        "result_count": int(row["result_count"]),
+                        "verified_count": int(row["verified_count"]),
+                        "needs_review_count": int(row["needs_review_count"]),
+                        "abnormal_count": int(row["abnormal_count"]),
+                        "unknown_count": int(row["unknown_count"]),
+                    }
+            empty_counts = {
+                "result_count": 0,
+                "verified_count": 0,
+                "needs_review_count": 0,
+                "abnormal_count": 0,
+                "unknown_count": 0,
+            }
+            return [
+                (rep, counts_by_report.get(rep.id, dict(empty_counts)))
+                for rep in reports
+            ], total
+        finally:
+            connection.close()
+
+    def get_user_verified_history_counts(
+        self, user_id: str, parameter_ids: list[str]
+    ) -> dict[str, int]:
+        """Batch count verified, non-excluded observations per parameter_id for a user."""
+        unique_ids = [pid for pid in dict.fromkeys(parameter_ids) if pid]
+        if not unique_ids:
+            return {}
+        placeholders = ",".join("?" for _ in unique_ids)
+        connection = open_connection(self.db_path)
+        try:
+            rows = connection.execute(
+                f"SELECT rs.parameter_id, COUNT(*) AS cnt "
+                f"FROM results rs "
+                f"JOIN reports rp ON rp.id = rs.report_id "
+                f"WHERE rp.user_id = ? AND rp.is_excluded = 0 "
+                f"AND rs.parse_status = 'VERIFIED' "
+                f"AND rs.parameter_id IN ({placeholders}) "
+                f"GROUP BY rs.parameter_id;",
+                (user_id, *unique_ids),
+            ).fetchall()
+            counts = {pid: 0 for pid in unique_ids}
+            for row in rows:
+                counts[str(row["parameter_id"])] = int(row["cnt"])
+            return counts
+        finally:
+            connection.close()
+
+    def get_user_test_profiles_by_ids(
+        self, user_id: str, parameter_ids: list[str]
+    ) -> dict[str, TestProfile]:
+        """Batch load test_profiles keyed by parameter_id for a user."""
+        unique_ids = [pid for pid in dict.fromkeys(parameter_ids) if pid]
+        if not unique_ids:
+            return {}
+        placeholders = ",".join("?" for _ in unique_ids)
+        connection = open_connection(self.db_path)
+        try:
+            rows = connection.execute(
+                f"SELECT * FROM test_profiles "
+                f"WHERE user_id = ? AND parameter_id IN ({placeholders});",
+                (user_id, *unique_ids),
+            ).fetchall()
+            return {
+                str(row["parameter_id"]): _row_to_profile(row)
+                for row in rows
+            }
+        finally:
+            connection.close()
+
     def get_results_for_report(self, report_id: int) -> list[StoredResult]:
         """Return all stored results for a report ordered by page and position."""
         connection = open_connection(self.db_path)

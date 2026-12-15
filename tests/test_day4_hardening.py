@@ -357,3 +357,107 @@ def test_production_secret_key_validation_and_dev_fallback(
         secret_key="x" * 40,
     )
     assert len(valid_prod.secret_key) == 40
+
+
+def test_report_summary_exposes_verified_needs_review_and_unparsed_counts(
+    tmp_path: Path,
+) -> None:
+    """Report list, upload, and detail expose explicit status counts and tolerate malformed metadata."""
+    db_path = tmp_path / "reports_status.db"
+    app = create_app(AppSettings(database_path=str(db_path), environment="test"))
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        reg = client.post(
+            "/api/v1/auth/register",
+            json={"email": "rep@example.com", "password": "Password123!", "full_name": "Rep"},
+        )
+        headers = {"Authorization": f"Bearer {reg.json()['data']['access_token']}"}
+
+        # Report 1: clean processed report (only Hemoglobin -> VERIFIED, 0 unparsed rows).
+        pdf_clean = _build_digital_pdf(
+            [
+                "City Diagnostics Lab",
+                "Hemoglobin 14.0 g/dL 13.0 - 17.0",
+            ]
+        )
+        up_clean = client.post(
+            "/api/v1/reports/upload",
+            headers=headers,
+            data={"report_date": "2026-03-01"},
+            files={"file": ("clean.pdf", pdf_clean, "application/pdf")},
+        )
+        assert up_clean.status_code == 201
+        clean_rep = up_clean.json()["data"]["report"]
+        assert clean_rep["processing_status"] == "processed"
+        assert clean_rep["result_count"] == 1
+        assert clean_rep["verified_count"] == 1
+        assert clean_rep["needs_review_count"] == 0
+        assert clean_rep["unparsed_row_count"] == 0
+
+        # Report 2: mixed report (1 verified + 1 unmapped NEEDS_REVIEW + 1 unparsed row hint).
+        pdf_mixed = _build_digital_pdf(
+            [
+                "City Diagnostics Lab",
+                "Report Date: 15/02/2026",
+                "Hemoglobin 13.2 g/dL 13.0 - 17.0",
+                "Unknown Marker Alpha 55.0 mg/dL 10 - 40",
+                "Unparsed Garbled 999 / / / ---",
+            ]
+        )
+        up_mixed = client.post(
+            "/api/v1/reports/upload",
+            headers=headers,
+            files={"file": ("mixed.pdf", pdf_mixed, "application/pdf")},
+        )
+        assert up_mixed.status_code == 201
+        mixed_payload = up_mixed.json()["data"]
+        mixed_rep = mixed_payload["report"]
+        assert mixed_rep["processing_status"] == "needs_review"
+        assert mixed_rep["verified_count"] == 1
+        assert mixed_rep["needs_review_count"] >= 1
+        assert (
+            mixed_rep["verified_count"] + mixed_rep["needs_review_count"]
+            == mixed_rep["result_count"]
+        )
+        assert mixed_rep["unparsed_row_count"] == mixed_payload["unparsed_row_count"]
+
+        # Verify list endpoint returns newest first with matching counts.
+        list_resp = client.get("/api/v1/reports?page=1&page_size=10", headers=headers)
+        assert list_resp.status_code == 200
+        items = list_resp.json()["data"]["items"]
+        assert len(items) == 2
+        assert items[0]["id"] == mixed_rep["id"]
+        assert items[0]["processing_status"] == "needs_review"
+        assert items[0]["verified_count"] == 1
+        assert items[0]["needs_review_count"] == mixed_rep["needs_review_count"]
+        assert items[1]["id"] == clean_rep["id"]
+        assert items[1]["processing_status"] == "processed"
+        assert items[1]["verified_count"] == 1
+        assert items[1]["needs_review_count"] == 0
+
+        # Verify detail endpoint matches counts cleanly.
+        det_resp = client.get(f"/api/v1/reports/{mixed_rep['id']}", headers=headers)
+        assert det_resp.status_code == 200
+        det_summary = det_resp.json()["data"]["report"]
+        assert det_summary["processing_status"] == "needs_review"
+        assert det_summary["verified_count"] == 1
+        assert det_summary["needs_review_count"] == mixed_rep["needs_review_count"]
+
+        # Simulate malformed extraction_metadata_json -> must degrade safely to unparsed_row_count=0.
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                "UPDATE reports SET extraction_metadata_json = ? WHERE id = ?;",
+                ("{not-valid-json", mixed_rep["id"]),
+            )
+            conn.commit()
+        safe_list = client.get("/api/v1/reports", headers=headers)
+        assert safe_list.status_code == 200
+        assert safe_list.json()["data"]["items"][0]["unparsed_row_count"] == 0
+
+        # Verify repository batch helper handles empty parameter list and returns counts matching history.
+        repo = app.state.repository
+        user_id = reg.json()["data"]["user"]["id"]
+        assert repo.get_user_verified_history_counts(user_id, []) == {}
+        assert repo.get_user_test_profiles_by_ids(user_id, []) == {}
+        counts_map = repo.get_user_verified_history_counts(user_id, ["CBC_HEMOGLOBIN"])
+        assert counts_map["CBC_HEMOGLOBIN"] == 2

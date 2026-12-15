@@ -197,13 +197,15 @@ class ReportAppService:
         page_size: int = 20,
     ) -> ReportListData:
         """Return paginated reports owned by user_id (newest first)."""
-        all_reports = list(reversed(self.repository.list_reports(user_id)))
-        total = len(all_reports)
+        page_rows, total = self.repository.list_reports_paginated_with_counts(
+            user_id, page=page, page_size=page_size
+        )
         total_pages = max(1, math.ceil(total / page_size)) if total > 0 else 1
-        start = (page - 1) * page_size
-        page_items = all_reports[start : start + page_size]
         return ReportListData(
-            items=[self._to_report_summary(r) for r in page_items],
+            items=[
+                self._to_report_summary(report, counts=counts)
+                for report, counts in page_rows
+            ],
             pagination=PaginationMeta(
                 page=page,
                 page_size=page_size,
@@ -217,8 +219,13 @@ class ReportAppService:
         report = self._get_owned_report(user_id, report_id)
         results = self.repository.get_results_for_report(report_id)
 
-        history_counts: dict[str, int] = {}
-        profiles_cache: dict[str, tuple[str | None, int | None]] = {}
+        param_ids = [res.test_id for res in results if res.test_id is not None]
+        history_counts = self.repository.get_user_verified_history_counts(
+            user_id, param_ids
+        )
+        profiles_map = self.repository.get_user_test_profiles_by_ids(
+            user_id, param_ids
+        )
         viewer_items: list[LabResultViewerItem] = []
 
         for res in results:
@@ -226,19 +233,11 @@ class ReportAppService:
             watch_state: str | None = None
             streak_len: int | None = None
             if res.test_id is not None:
-                if res.test_id not in history_counts:
-                    history_counts[res.test_id] = len(
-                        self.repository.get_user_test_history(user_id, res.test_id)
-                    )
-                hist_count = history_counts[res.test_id]
-                if res.test_id not in profiles_cache:
-                    prof = self.repository.get_test_profile(user_id, res.test_id)
-                    profiles_cache[res.test_id] = (
-                        (prof.watch_state, prof.streak_length)
-                        if prof is not None
-                        else (None, None)
-                    )
-                watch_state, streak_len = profiles_cache[res.test_id]
+                hist_count = history_counts.get(res.test_id, 0)
+                prof = profiles_map.get(res.test_id)
+                if prof is not None:
+                    watch_state = prof.watch_state
+                    streak_len = prof.streak_length
 
             viewer_items.append(
                 LabResultViewerItem(
@@ -536,20 +535,53 @@ class ReportAppService:
             raise ResourceNotFoundError(f"Report #{report_id} not found.")
         return report
 
+    @staticmethod
+    def _extract_unparsed_row_count(extraction_metadata: object) -> int:
+        """Derive unparsed row count safely from stored extraction metadata."""
+        if not isinstance(extraction_metadata, dict):
+            return 0
+        raw_rows = extraction_metadata.get("unparsed_rows")
+        if isinstance(raw_rows, list):
+            return len(raw_rows)
+        raw_count = extraction_metadata.get("unparsed_row_count")
+        if isinstance(raw_count, int) and not isinstance(raw_count, bool):
+            return max(0, raw_count)
+        return 0
+
     def _to_report_summary(
         self,
         report: StoredReport,
         results: list | None = None,
+        counts: dict[str, int] | None = None,
     ) -> ReportSummaryItem:
-        rows = (
-            results
-            if results is not None
-            else self.repository.get_results_for_report(report.id)
+        unparsed_row_count = self._extract_unparsed_row_count(
+            report.extraction_metadata
         )
-        abnormal_count = sum(
-            1 for r in rows if r.status in {ResultStatus.LOW, ResultStatus.HIGH}
-        )
-        unknown_count = sum(1 for r in rows if r.status == ResultStatus.UNKNOWN)
+        if counts is not None:
+            result_count = counts.get("result_count", 0)
+            verified_count = counts.get("verified_count", 0)
+            needs_review_count = counts.get("needs_review_count", 0)
+            abnormal_count = counts.get("abnormal_count", 0)
+            unknown_count = counts.get("unknown_count", 0)
+        else:
+            rows = (
+                results
+                if results is not None
+                else self.repository.get_results_for_report(report.id)
+            )
+            result_count = len(rows)
+            verified_count = sum(
+                1 for r in rows if r.parse_status == ParseStatus.VERIFIED
+            )
+            needs_review_count = sum(
+                1 for r in rows if r.parse_status == ParseStatus.NEEDS_REVIEW
+            )
+            abnormal_count = sum(
+                1 for r in rows if r.status in {ResultStatus.LOW, ResultStatus.HIGH}
+            )
+            unknown_count = sum(
+                1 for r in rows if r.status == ResultStatus.UNKNOWN
+            )
         return ReportSummaryItem(
             id=report.id,
             file_name=report.file_name,
@@ -560,7 +592,11 @@ class ReportAppService:
             page_count=report.page_count,
             uploaded_at=report.uploaded_at,
             is_excluded=report.is_excluded,
-            result_count=len(rows),
+            processing_status=report.processing_status,
+            result_count=result_count,
+            verified_count=verified_count,
+            needs_review_count=needs_review_count,
+            unparsed_row_count=unparsed_row_count,
             abnormal_count=abnormal_count,
             unknown_count=unknown_count,
         )

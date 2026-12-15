@@ -23,7 +23,11 @@ class ReportSummaryItem(BaseModel):
     page_count: int
     uploaded_at: datetime.datetime
     is_excluded: bool
+    processing_status: str = "processed"
     result_count: int = 0
+    verified_count: int = 0
+    needs_review_count: int = 0
+    unparsed_row_count: int = 0
     abnormal_count: int = 0
     unknown_count: int = 0
 

@@ -101,8 +101,13 @@ export interface ReportSummaryItem {
   file_name: string;
   report_date: string;
   lab_name: string | null;
+  processing_status?: string;
   result_count: number;
+  verified_count?: number;
+  needs_review_count?: number;
+  unparsed_row_count?: number;
   abnormal_count: number;
+  unknown_count?: number;
   is_excluded: boolean;
 }
 
@@ -136,6 +141,8 @@ export interface LabResultViewerItem {
   status: ResultStatus;
   lab_flag: string;
   is_lab_critical: boolean;
+  parse_status?: "VERIFIED" | "NEEDS_REVIEW";
+  review_reasons?: string[];
   has_history: boolean;
   history_count: number;
   derived_watch_state: string | null;
