@@ -12,6 +12,8 @@ from google.adk.runners import Runner
 from google.adk.sessions import BaseSessionService
 from google.genai import types
 
+from agents.adk_sessions import SanitizedSessionService
+from agents.llm_reliability import ReliableGroqLlm
 from agents.longitudinal_tools import build_longitudinal_tools
 from config.settings import Settings, get_settings
 from database.repository import ReportRepository
@@ -74,14 +76,23 @@ def build_longitudinal_chat_agent(
     tools: list[Callable[..., dict[str, Any]]],
     model_name: str | None = None,
     api_key: str | None = None,
+    settings: Settings | None = None,
 ) -> LlmAgent:
     """Construct the single root ADK LlmAgent with read-only longitudinal tools."""
-    active_settings = get_settings()
+    active_settings = settings or get_settings()
     active_model = model_name or active_settings.model_name
-    llm_kwargs = {"api_key": api_key} if api_key else {}
+    reliable_model = ReliableGroqLlm(
+        model=active_model,
+        fallback_model=active_settings.fallback_model_name,
+        api_key=api_key,
+        request_timeout_seconds=active_settings.llm_request_timeout_seconds,
+        max_retries=active_settings.llm_max_retries,
+        retry_base_delay_seconds=active_settings.llm_retry_base_delay_seconds,
+        retry_max_delay_seconds=active_settings.llm_retry_max_delay_seconds,
+    )
     return LlmAgent(
         name="labbuddy_longitudinal_assistant",
-        model=LiteLlm(model=active_model, **llm_kwargs),
+        model=reliable_model,
         instruction=CHAT_SYSTEM_INSTRUCTION,
         tools=tools,
     )
@@ -116,12 +127,18 @@ async def run_chat_turn(
             tools=tools,
             model_name=active_settings.model_name,
             api_key=api_key,
+            settings=active_settings,
         )
 
+    safe_session_service = (
+        session_service
+        if isinstance(session_service, SanitizedSessionService)
+        else SanitizedSessionService(session_service)
+    )
     runner = Runner(
         agent=agent,
         app_name=CHAT_APP_NAME,
-        session_service=session_service,
+        session_service=safe_session_service,
     )
     message = types.Content(role="user", parts=[types.Part(text=user_message)])
     run_config = RunConfig(max_llm_calls=MAX_LLM_CALLS_PER_TURN)

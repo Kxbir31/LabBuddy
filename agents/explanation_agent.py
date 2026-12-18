@@ -14,6 +14,7 @@ from openai import OpenAIError
 from pydantic import ValidationError
 
 from agents.explanation_schemas import ExplanationResponse, ReportExplanationContext
+from agents.llm_reliability import ReliableGroqLlm
 from agents.medical_knowledge import get_medical_knowledge_for_report
 from config.settings import Settings, get_settings
 
@@ -78,14 +79,25 @@ class InvalidExplanationResponseError(ExplanationGenerationError):
 
 
 def build_explanation_agent(
-    model_name: str | None = None, api_key: str | None = None
+    model_name: str | None = None,
+    api_key: str | None = None,
+    settings: Settings | None = None,
 ) -> LlmAgent:
     """Construct the ADK LlmAgent configured for ExplanationResponse output."""
-    active_model = model_name or get_settings().model_name
-    llm_kwargs = {"api_key": api_key} if api_key else {}
+    active_settings = settings or get_settings()
+    active_model = model_name or active_settings.model_name
+    reliable_model = ReliableGroqLlm(
+        model=active_model,
+        fallback_model=active_settings.fallback_model_name,
+        api_key=api_key,
+        request_timeout_seconds=active_settings.llm_request_timeout_seconds,
+        max_retries=active_settings.llm_max_retries,
+        retry_base_delay_seconds=active_settings.llm_retry_base_delay_seconds,
+        retry_max_delay_seconds=active_settings.llm_retry_max_delay_seconds,
+    )
     return LlmAgent(
         name="explanation_agent",
-        model=LiteLlm(model=active_model, **llm_kwargs),
+        model=reliable_model,
         instruction=EXPLANATION_SYSTEM_INSTRUCTION,
         output_schema=ExplanationResponse,
         output_key=OUTPUT_KEY,
@@ -93,10 +105,14 @@ def build_explanation_agent(
 
 
 def build_explanation_workflow(
-    model_name: str | None = None, api_key: str | None = None
+    model_name: str | None = None,
+    api_key: str | None = None,
+    settings: Settings | None = None,
 ) -> Workflow:
     """Wrap the explanation LlmAgent in an ADK graph Workflow."""
-    agent = build_explanation_agent(model_name=model_name, api_key=api_key)
+    agent = build_explanation_agent(
+        model_name=model_name, api_key=api_key, settings=settings
+    )
     return Workflow(name="explanation_workflow", edges=[(START, agent)])
 
 
@@ -192,14 +208,26 @@ async def _run_workflow_async(workflow: Workflow, prompt: str) -> object:
     return updated.state.get(OUTPUT_KEY)
 
 
-def _execute_explanation_workflow(workflow: Workflow, prompt: str) -> object:
-    """Run the explanation workflow synchronously and map transport errors.
+def _execute_explanation_workflow(
+    workflow: Workflow,
+    prompt: str,
+    timeout_seconds: float | None = None,
+) -> object:
+    """Run the explanation workflow synchronously with bounded timeout and error mapping.
 
     Uses `asyncio.run()` for the synchronous public API; callers already inside
     a running event loop should await `_run_workflow_async` instead.
     """
+    async def _bounded_run() -> object:
+        coro = _run_workflow_async(workflow, prompt)
+        if timeout_seconds is not None:
+            return await asyncio.wait_for(coro, timeout=timeout_seconds)
+        return await coro
+
     try:
-        return asyncio.run(_run_workflow_async(workflow, prompt))
+        return asyncio.run(_bounded_run())
+    except (asyncio.TimeoutError, TimeoutError) as exc:
+        raise ExplanationApiError("Explanation model request timed out.") from exc
     except (OpenAIError, OSError, RuntimeError, ValueError) as exc:
         raise ExplanationApiError(
             f"Explanation model request failed: {type(exc).__name__}"
@@ -229,13 +257,19 @@ def generate_explanation(
     api_key = _resolve_api_key(active_settings)
 
     workflow = build_explanation_workflow(
-        model_name=active_settings.model_name, api_key=api_key
+        model_name=active_settings.model_name,
+        api_key=api_key,
+        settings=active_settings,
     )
     logger.info(
         "Generating explanation for %d test(s) using model=%s.",
         len(context.tests),
         active_settings.model_name,
     )
-    raw_output = _execute_explanation_workflow(workflow, serialized_context)
+    raw_output = _execute_explanation_workflow(
+        workflow,
+        serialized_context,
+        timeout_seconds=active_settings.explanation_timeout_seconds,
+    )
     expected_ids = [test.test_id for test in context.tests]
     return validate_explanation_response(raw_output, expected_ids)

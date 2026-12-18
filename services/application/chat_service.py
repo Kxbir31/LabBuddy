@@ -12,6 +12,7 @@ from google.adk.events import Event, EventActions
 from google.adk.sessions import BaseSessionService, Session
 from google.adk.sessions.base_session_service import GetSessionConfig
 
+from agents.adk_sessions import SanitizedSessionService
 from agents.chat_grounding import validate_chat_response
 from agents.longitudinal_chat_agent import (
     CHAT_APP_NAME,
@@ -84,14 +85,22 @@ class LongitudinalChatService:
         session_service: BaseSessionService,
         ai_settings: Settings,
         agent_builder: Callable[..., LlmAgent] | None = None,
-        timeout_seconds: float = CHAT_TURN_TIMEOUT_SECONDS,
+        timeout_seconds: float | None = None,
     ) -> None:
         self.repository = repository
         self.query_service = LongitudinalQueryService(repository)
-        self.session_service = session_service
+        self.session_service: BaseSessionService = (
+            session_service
+            if isinstance(session_service, SanitizedSessionService)
+            else SanitizedSessionService(session_service)
+        )
         self.ai_settings = ai_settings
         self.agent_builder = agent_builder
-        self.timeout_seconds = timeout_seconds
+        self.timeout_seconds = (
+            timeout_seconds
+            if timeout_seconds is not None
+            else ai_settings.chat_turn_timeout_seconds
+        )
 
     async def create_session(self, user_id: str) -> ChatSessionSummary:
         """Create a new persistent ADK conversation session bound to user_id."""
@@ -249,32 +258,52 @@ class LongitudinalChatService:
                 session_id=session_id,
             )
             if refreshed is not None and refreshed.events:
-                last_model_ev = next(
-                    (
-                        ev
-                        for ev in reversed(refreshed.events)
-                        if ev.content
-                        and ev.content.role == "model"
+                last_user_idx = -1
+                for idx in range(len(refreshed.events) - 1, -1, -1):
+                    ev = refreshed.events[idx]
+                    if (
+                        ev.content
+                        and ev.content.role == "user"
                         and ev.content.parts
                         and any(
                             getattr(p, "text", None) and p.text.strip()
                             for p in ev.content.parts
                         )
-                    ),
-                    None,
-                )
-                if last_model_ev is not None:
-                    overrides = dict(refreshed.state.get("safe_overrides", {}))
-                    overrides[last_model_ev.id] = grounding.safe_response
-                    await self.session_service.append_event(
-                        refreshed,
-                        Event(
-                            author="system",
-                            actions=EventActions(
-                                state_delta={"safe_overrides": overrides}
-                            ),
-                        ),
+                    ):
+                        last_user_idx = idx
+                        break
+
+                turn_events = refreshed.events[last_user_idx + 1 :]
+                model_text_events = [
+                    ev
+                    for ev in turn_events
+                    if ev.content
+                    and ev.content.role == "model"
+                    and ev.content.parts
+                    and any(
+                        getattr(p, "text", None) and p.text.strip()
+                        for p in ev.content.parts
                     )
+                ]
+                if model_text_events:
+                    overrides = dict(refreshed.state.get("safe_overrides", {}))
+                    for earlier_ev in model_text_events[:-1]:
+                        overrides[earlier_ev.id] = ""
+                    overrides[model_text_events[-1].id] = grounding.safe_response
+                    try:
+                        await self.session_service.append_event(
+                            refreshed,
+                            Event(
+                                author="system",
+                                actions=EventActions(
+                                    state_delta={"safe_overrides": overrides}
+                                ),
+                            ),
+                        )
+                    except StaleSessionError as exc:
+                        raise ConflictError(
+                            "Conversation was updated by another request; please retry your message."
+                        ) from exc
 
         limitations: list[str] = []
         for entry in tool_trace:
