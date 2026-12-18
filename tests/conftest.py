@@ -1,5 +1,6 @@
 """Pytest fixtures generating synthetic PDFs for LabBuddy tests."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -7,6 +8,10 @@ from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 from reportlab.platypus import Table, TableStyle
+
+# Snapshot shell GROQ_API_KEY before any test module imports litellm (which runs load_dotenv).
+SHELL_GROQ_API_KEY: str = os.environ.get("GROQ_API_KEY", "").strip()
+SHELL_HAS_GROQ_API_KEY: bool = bool(SHELL_GROQ_API_KEY)
 
 SAMPLE_TABLE_DATA = [
     ["Test", "Result", "Unit", "Reference Range"],

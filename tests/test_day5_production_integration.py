@@ -38,9 +38,8 @@ from services.result_schemas import (
     SourceInfo,
 )
 from services.schemas import IngestedReport, LabeledDate, ReportMetadata
+from tests.conftest import SHELL_GROQ_API_KEY, SHELL_HAS_GROQ_API_KEY
 
-# Captured at collection time BEFORE any lazy litellm import can invoke load_dotenv().
-_LIVE_GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 _LIVE_SKIP_REASON = (
     "GROQ_API_KEY is not set in shell environment; skipping live Groq production-path test."
 )
@@ -330,7 +329,7 @@ def test_explanation_production_path_structured_validation_and_safety_fallback(
     assert "5.2 mIU/L" in res_fb.response.findings[0].narrative
 
 
-@pytest.mark.skipif(not _LIVE_GROQ_API_KEY, reason=_LIVE_SKIP_REASON)
+@pytest.mark.skipif(not SHELL_HAS_GROQ_API_KEY, reason=_LIVE_SKIP_REASON)
 def test_live_groq_production_chat_multiturn_and_persistence(tmp_path: Path) -> None:
     """Live Groq verification of LongitudinalChatService + all production tools + SqliteSessionService."""
     repo = ReportRepository(tmp_path / "live_prod_chat.db")
@@ -339,7 +338,7 @@ def test_live_groq_production_chat_multiturn_and_persistence(tmp_path: Path) -> 
     svc = LongitudinalChatService(
         repository=repo,
         session_service=ss,
-        ai_settings=Settings(_env_file=None, groq_api_key=_LIVE_GROQ_API_KEY),
+        ai_settings=Settings(_env_file=None, groq_api_key=SHELL_GROQ_API_KEY),
     )
 
     sess = asyncio.run(svc.create_session("u_live"))
@@ -365,14 +364,14 @@ def test_live_groq_production_chat_multiturn_and_persistence(tmp_path: Path) -> 
     asyncio.run(ss.close())
 
 
-@pytest.mark.skipif(not _LIVE_GROQ_API_KEY, reason=_LIVE_SKIP_REASON)
+@pytest.mark.skipif(not SHELL_HAS_GROQ_API_KEY, reason=_LIVE_SKIP_REASON)
 def test_live_groq_production_explanation_pipeline(tmp_path: Path) -> None:
     """Live Groq verification of ExplanationAppService + structured ExplanationResponse."""
     repo = ReportRepository(tmp_path / "live_prod_exp.db")
     _, r2 = _seed_clinical_dataset(repo, "u_live_exp")
     app_svc = ExplanationAppService(
         repository=repo,
-        ai_settings=Settings(_env_file=None, groq_api_key=_LIVE_GROQ_API_KEY),
+        ai_settings=Settings(_env_file=None, groq_api_key=SHELL_GROQ_API_KEY),
     )
     view = app_svc.generate_report_explanation("u_live_exp", r2)
     assert view.source in {"INITIAL_GENERATION", "RETRY_GENERATION", "DETERMINISTIC_FALLBACK"}

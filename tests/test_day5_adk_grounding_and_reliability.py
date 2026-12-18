@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-import litellm
 import pytest
 from fastapi.testclient import TestClient
 from google.adk.agents import LlmAgent
@@ -377,6 +376,7 @@ def test_model_and_fallback_validation() -> None:
 
 def test_error_classification_retryable_vs_permanent() -> None:
     """Transient 429/5xx/timeout/connection errors retry; auth and bad-request errors do not."""
+    import litellm
     assert is_retryable_llm_error(
         litellm.RateLimitError(
             message="429", llm_provider="groq", model="groq/openai/gpt-oss-20b", response=_http_resp(429)
@@ -409,51 +409,45 @@ def test_error_classification_retryable_vs_permanent() -> None:
 
 
 @pytest.mark.parametrize(
-    ("exc_factory", "expected_calls"),
-    [
-        (
-            lambda: litellm.RateLimitError(
-                message="429",
-                llm_provider="groq",
-                model="groq/openai/gpt-oss-20b",
-                response=_http_resp(429, {"Retry-After": "0.02"}),
-            ),
-            2,
-        ),
-        (
-            lambda: litellm.Timeout(
-                message="timeout", model="groq/openai/gpt-oss-20b", llm_provider="groq"
-            ),
-            2,
-        ),
-        (
-            lambda: litellm.InternalServerError(
-                message="503",
-                llm_provider="groq",
-                model="groq/openai/gpt-oss-20b",
-                response=_http_resp(503),
-            ),
-            2,
-        ),
-        (
-            lambda: litellm.APIConnectionError(
-                message="conn", llm_provider="groq", model="groq/openai/gpt-oss-20b"
-            ),
-            2,
-        ),
-    ],
+    "exc_kind",
+    ["rate_limit", "timeout", "server_error", "connection_error"],
 )
 def test_reliable_groq_llm_retries_transient_errors_and_respects_retry_after(
-    exc_factory: Any, expected_calls: int, monkeypatch: pytest.MonkeyPatch
+    exc_kind: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Transient errors retry up to budget with bounded sleep/Retry-After and succeed."""
+    import litellm
+
+    if exc_kind == "rate_limit":
+        exc: BaseException = litellm.RateLimitError(
+            message="429",
+            llm_provider="groq",
+            model="groq/openai/gpt-oss-20b",
+            response=_http_resp(429, {"Retry-After": "0.02"}),
+        )
+    elif exc_kind == "timeout":
+        exc = litellm.Timeout(
+            message="timeout", model="groq/openai/gpt-oss-20b", llm_provider="groq"
+        )
+    elif exc_kind == "server_error":
+        exc = litellm.InternalServerError(
+            message="503",
+            llm_provider="groq",
+            model="groq/openai/gpt-oss-20b",
+            response=_http_resp(503),
+        )
+    else:
+        exc = litellm.APIConnectionError(
+            message="conn", llm_provider="groq", model="groq/openai/gpt-oss-20b"
+        )
+    expected_calls = 2
     sleeps: list[float] = []
 
     async def _fake_sleep(secs: float) -> None:
         sleeps.append(secs)
 
     monkeypatch.setattr("agents.llm_reliability.asyncio.sleep", _fake_sleep)
-    primary = _ScriptedClient(outcomes=[exc_factory(), _ok_response("Recovered")])
+    primary = _ScriptedClient(outcomes=[exc, _ok_response("Recovered")])
     llm = ReliableGroqLlm(
         model="groq/openai/gpt-oss-20b",
         fallback_model="groq/openai/gpt-oss-120b",
@@ -473,27 +467,28 @@ def test_reliable_groq_llm_retries_transient_errors_and_respects_retry_after(
     assert len(sleeps) == 1 and sleeps[0] <= 0.2
 
 
-@pytest.mark.parametrize(
-    "permanent_exc",
-    [
+@pytest.mark.parametrize("err_kind", ["auth", "bad_request"])
+def test_reliable_groq_llm_does_not_retry_or_fallback_on_auth_or_bad_request(
+    err_kind: str,
+) -> None:
+    """Authentication and invalid-request errors fail immediately without retry or fallback."""
+    import litellm
+
+    permanent_exc: BaseException = (
         litellm.AuthenticationError(
             message="bad key",
             llm_provider="groq",
             model="groq/openai/gpt-oss-20b",
             response=_http_resp(401),
-        ),
-        litellm.BadRequestError(
+        )
+        if err_kind == "auth"
+        else litellm.BadRequestError(
             message="bad req",
             llm_provider="groq",
             model="groq/openai/gpt-oss-20b",
             response=_http_resp(400),
-        ),
-    ],
-)
-def test_reliable_groq_llm_does_not_retry_or_fallback_on_auth_or_bad_request(
-    permanent_exc: BaseException,
-) -> None:
-    """Authentication and invalid-request errors fail immediately without retry or fallback."""
+        )
+    )
     clients: dict[str, _ScriptedClient] = {
         "groq/openai/gpt-oss-20b": _ScriptedClient(outcomes=[permanent_exc]),
         "groq/openai/gpt-oss-120b": _ScriptedClient(outcomes=[_ok_response("ShouldNotRun")]),
@@ -519,6 +514,8 @@ def test_reliable_groq_llm_fallback_success_and_exhaustion(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Exhausting primary retries activates validated fallback once; fallback failure propagates."""
+    import litellm
+
     monkeypatch.setattr("agents.llm_reliability.asyncio.sleep", lambda _s: asyncio.sleep(0))
 
     err500 = litellm.InternalServerError(
@@ -631,6 +628,8 @@ def test_chat_fallback_response_still_undergoes_grounding_validation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fallback model responses cannot bypass chat_grounding.py validation."""
+    import litellm
+
     monkeypatch.setattr("agents.llm_reliability.asyncio.sleep", lambda _s: asyncio.sleep(0))
     repo = ReportRepository(tmp_path / "fb_chat.db")
     _seed_hb_user(repo, "u1")
