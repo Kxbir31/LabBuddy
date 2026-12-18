@@ -6,6 +6,7 @@ from typing import Any
 
 from database.repository import ReportRepository
 from memory.query_service import LongitudinalQueryService
+from services.test_catalog import normalize_test_name
 
 
 def _parse_optional_date(raw: str | None, field_name: str) -> datetime.date | None:
@@ -69,17 +70,28 @@ def build_longitudinal_tools(
                 }
                 for e in entries
             ]
+            norm_query = normalize_test_name(query)
+            exact_canonical = [
+                c
+                for c in candidates
+                if norm_query and normalize_test_name(c["canonical_name"]) == norm_query
+            ]
+            exact_match_id = (
+                exact_canonical[0]["parameter_id"] if len(exact_canonical) == 1 else None
+            )
+            is_ambiguous = len(candidates) > 1 and exact_match_id is None
             payload = {
                 "query": query,
                 "candidate_count": len(candidates),
-                "ambiguous": len(candidates) > 1,
+                "ambiguous": is_ambiguous,
+                "exact_match_parameter_id": exact_match_id,
                 "candidates": candidates,
                 "limitations": (
                     ["No matching parameter found in parameter_registry."]
                     if not candidates
                     else (
                         ["Multiple matching parameters found; clarify with the user if intent is ambiguous."]
-                        if len(candidates) > 1
+                        if is_ambiguous
                         else []
                     )
                 ),

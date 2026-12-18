@@ -7,8 +7,6 @@ import logging
 from collections.abc import AsyncGenerator, Callable
 from typing import Any
 
-import litellm
-import openai
 from google.adk.models.base_llm import BaseLlm
 from google.adk.models.llm_request import LlmRequest
 from google.adk.models.llm_response import LlmResponse
@@ -18,37 +16,21 @@ from typing_extensions import override
 
 logger = logging.getLogger(__name__)
 
-_NON_RETRYABLE_ERROR_TYPES = (
-    asyncio.CancelledError,
-    litellm.AuthenticationError,
-    openai.AuthenticationError,
-    litellm.PermissionDeniedError,
-    openai.PermissionDeniedError,
-    litellm.BadRequestError,
-    openai.BadRequestError,
-    litellm.UnprocessableEntityError,
-    openai.UnprocessableEntityError,
-    ValueError,
-    TypeError,
-)
-
-_RETRYABLE_ERROR_TYPES = (
-    litellm.RateLimitError,
-    openai.RateLimitError,
-    litellm.Timeout,
-    openai.APITimeoutError,
-    asyncio.TimeoutError,
-    TimeoutError,
-    litellm.APIConnectionError,
-    openai.APIConnectionError,
-    ConnectionError,
-    OSError,
-    litellm.InternalServerError,
-    openai.InternalServerError,
-    litellm.ServiceUnavailableError,
-)
-
 _RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
+
+
+def _import_litellm() -> Any:
+    """Import litellm lazily so module import never triggers dotenv side effects."""
+    import litellm
+
+    return litellm
+
+
+def _import_openai() -> Any:
+    """Import openai lazily alongside litellm."""
+    import openai
+
+    return openai
 
 
 def validate_groq_model(model_name: str) -> str:
@@ -58,6 +40,7 @@ def validate_groq_model(model_name: str) -> str:
         raise ValueError(
             f"Invalid Groq model '{model_name}': expected 'groq/<model_id>'."
         )
+    litellm = _import_litellm()
     try:
         provider_info = litellm.get_llm_provider(cleaned)
         provider = provider_info[1] if isinstance(provider_info, (tuple, list)) else ""
@@ -76,6 +59,7 @@ def is_known_groq_model(model_name: str) -> bool:
         cleaned = validate_groq_model(model_name)
     except ValueError:
         return False
+    litellm = _import_litellm()
     groq_models = set(getattr(litellm, "groq_models", ()))
     model_cost = getattr(litellm, "model_cost", {})
     stripped = cleaned.removeprefix("groq/")
@@ -102,9 +86,39 @@ def validate_fallback_groq_model(
 
 def is_retryable_llm_error(exc: BaseException) -> bool:
     """Classify transient rate-limit/timeout/connection/5xx errors vs permanent errors."""
-    if isinstance(exc, _NON_RETRYABLE_ERROR_TYPES):
+    litellm = _import_litellm()
+    openai = _import_openai()
+    non_retryable = (
+        asyncio.CancelledError,
+        litellm.AuthenticationError,
+        openai.AuthenticationError,
+        litellm.PermissionDeniedError,
+        openai.PermissionDeniedError,
+        litellm.BadRequestError,
+        openai.BadRequestError,
+        litellm.UnprocessableEntityError,
+        openai.UnprocessableEntityError,
+        ValueError,
+        TypeError,
+    )
+    if isinstance(exc, non_retryable):
         return False
-    if isinstance(exc, _RETRYABLE_ERROR_TYPES):
+    retryable = (
+        litellm.RateLimitError,
+        openai.RateLimitError,
+        litellm.Timeout,
+        openai.APITimeoutError,
+        asyncio.TimeoutError,
+        TimeoutError,
+        litellm.APIConnectionError,
+        openai.APIConnectionError,
+        ConnectionError,
+        OSError,
+        litellm.InternalServerError,
+        openai.InternalServerError,
+        litellm.ServiceUnavailableError,
+    )
+    if isinstance(exc, retryable):
         return True
     status_code = getattr(exc, "status_code", None)
     if isinstance(status_code, int):
