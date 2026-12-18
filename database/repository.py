@@ -4,6 +4,7 @@ import datetime
 import json
 import logging
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -458,12 +459,10 @@ class ReportRepository:
         date_source: DateSource,
         processing_status: str = "processed",
         extraction_metadata: dict[str, Any] | None = None,
+        rebuild_memory: bool = False,
+        memory_rebuilder: Callable[[sqlite3.Connection, str], None] | None = None,
     ) -> int:
-        """Atomically save a report and all its parsed results; return report id."""
-        existing = self.find_report_by_hash(user_id, ingested.file_hash)
-        if existing is not None:
-            raise DuplicateReportError(existing.id, existing.report_date.isoformat())
-
+        """Atomically save a report, its results, and optionally rebuild derived memory."""
         date_label = (
             ingested.metadata.report_date.label
             if ingested.metadata.report_date is not None
@@ -473,8 +472,17 @@ class ReportRepository:
         metadata_json = json.dumps(extraction_metadata or {})
         connection = open_connection(self.db_path)
         try:
-            # `with connection:` commits on success and rolls back the whole write on error.
-            with connection:
+            connection.execute("BEGIN IMMEDIATE;")
+            try:
+                existing_row = connection.execute(
+                    "SELECT id, report_date FROM reports WHERE user_id = ? AND file_hash = ?;",
+                    (user_id, ingested.file_hash),
+                ).fetchone()
+                if existing_row is not None:
+                    raise DuplicateReportError(
+                        int(existing_row["id"]), str(existing_row["report_date"])
+                    )
+
                 cursor = connection.execute(
                     INSERT_REPORT_SQL,
                     (
@@ -494,7 +502,18 @@ class ReportRepository:
                 report_id = int(cursor.lastrowid)
                 for result in outcome.results:
                     _insert_result_row(connection, _result_to_row(report_id, result))
-            return report_id
+
+                if rebuild_memory:
+                    if memory_rebuilder is not None:
+                        memory_rebuilder(connection, user_id)
+                    else:
+                        self._rebuild_derived_memory_in_tx(connection, user_id)
+
+                connection.commit()
+                return report_id
+            except Exception:
+                connection.rollback()
+                raise
         finally:
             connection.close()
 
@@ -1421,170 +1440,6 @@ class ReportRepository:
         finally:
             connection.close()
 
-    # --- Day 3B: Deterministic Longitudinal Query Helpers ---
-
-    def query_parameter_history(
-        self,
-        user_id: str,
-        parameter_id: str,
-        *,
-        start_date: datetime.date | None = None,
-        end_date: datetime.date | None = None,
-        include_excluded: bool = False,
-        verified_only: bool = True,
-        limit: int | None = None,
-    ) -> list[HistoryPoint]:
-        """Return chronological observations for (user_id, parameter_id) with date/limit filters.
-
-        Includes inactive historical parameters (does not filter parameter_registry.is_active).
-        When `limit` is provided, returns the latest `limit` observations in chronological order.
-        """
-        clauses = ["rp.user_id = ?", "rs.parameter_id = ?"]
-        params: list[Any] = [user_id, parameter_id]
-        if not include_excluded:
-            clauses.append("rp.is_excluded = 0")
-        if verified_only:
-            clauses.append("rs.parse_status = 'VERIFIED'")
-        if start_date is not None:
-            clauses.append("rp.report_date >= ?")
-            params.append(start_date.isoformat())
-        if end_date is not None:
-            clauses.append("rp.report_date <= ?")
-            params.append(end_date.isoformat())
-
-        where_sql = " AND ".join(clauses)
-        base_select = f"""
-            SELECT
-                rp.id AS report_id, rp.report_date, rp.lab_name, rp.is_excluded,
-                rp.file_name, rp.date_source,
-                rs.id AS result_id, rs.parameter_id, rs.original_name,
-                COALESCE(pr.canonical_name, rs.canonical_name) AS canonical_name,
-                pr.canonical_unit,
-                rs.value, rs.value_text, rs.value_canonical,
-                rs.unit, rs.unit_normalized, rs.ref_original_text, rs.ref_type,
-                rs.ref_low_canonical, rs.ref_high_canonical,
-                rs.ref_low_inclusive, rs.ref_high_inclusive,
-                rs.status, rs.parse_status, rs.lab_flag, rs.is_lab_critical,
-                rs.source_page, rs.source_position, rs.source_method, rs.source_raw_text
-            FROM results rs
-            JOIN reports rp ON rp.id = rs.report_id
-            LEFT JOIN parameter_registry pr ON pr.parameter_id = rs.parameter_id
-            WHERE {where_sql}
-        """
-
-        connection = open_connection(self.db_path)
-        try:
-            if limit is not None:
-                rows = connection.execute(
-                    base_select
-                    + " ORDER BY rp.report_date DESC, rp.id DESC, rs.source_page DESC, rs.source_position DESC LIMIT ?;",
-                    (*params, limit),
-                ).fetchall()
-                rows = list(reversed(rows))
-            else:
-                rows = connection.execute(
-                    base_select
-                    + " ORDER BY rp.report_date ASC, rp.id ASC, rs.source_page ASC, rs.source_position ASC;",
-                    tuple(params),
-                ).fetchall()
-            return [_row_to_history_point(row) for row in rows]
-        finally:
-            connection.close()
-
-    def get_report_observation_for_parameter(
-        self,
-        user_id: str,
-        report_id: int,
-        parameter_id: str,
-        *,
-        include_excluded: bool = False,
-        verified_only: bool = True,
-    ) -> list[HistoryPoint]:
-        """Return observations for (user_id, report_id, parameter_id) in deterministic order."""
-        clauses = ["rp.user_id = ?", "rp.id = ?", "rs.parameter_id = ?"]
-        params: list[Any] = [user_id, report_id, parameter_id]
-        if not include_excluded:
-            clauses.append("rp.is_excluded = 0")
-        if verified_only:
-            clauses.append("rs.parse_status = 'VERIFIED'")
-        where_sql = " AND ".join(clauses)
-
-        connection = open_connection(self.db_path)
-        try:
-            rows = connection.execute(
-                f"""
-                SELECT
-                    rp.id AS report_id, rp.report_date, rp.lab_name, rp.is_excluded,
-                    rp.file_name, rp.date_source,
-                    rs.id AS result_id, rs.parameter_id, rs.original_name,
-                    COALESCE(pr.canonical_name, rs.canonical_name) AS canonical_name,
-                    pr.canonical_unit,
-                    rs.value, rs.value_text, rs.value_canonical,
-                    rs.unit, rs.unit_normalized, rs.ref_original_text, rs.ref_type,
-                    rs.ref_low_canonical, rs.ref_high_canonical,
-                    rs.ref_low_inclusive, rs.ref_high_inclusive,
-                    rs.status, rs.parse_status, rs.lab_flag, rs.is_lab_critical,
-                    rs.source_page, rs.source_position, rs.source_method, rs.source_raw_text
-                FROM results rs
-                JOIN reports rp ON rp.id = rs.report_id
-                LEFT JOIN parameter_registry pr ON pr.parameter_id = rs.parameter_id
-                WHERE {where_sql}
-                ORDER BY rs.source_page ASC, rs.source_position ASC, rs.id ASC;
-                """,
-                tuple(params),
-            ).fetchall()
-            return [_row_to_history_point(row) for row in rows]
-        finally:
-            connection.close()
-
-    def get_filtered_change_log(
-        self,
-        user_id: str,
-        parameter_id: str,
-        *,
-        start_date: datetime.date | None = None,
-        end_date: datetime.date | None = None,
-        include_excluded: bool = False,
-        limit: int | None = None,
-    ) -> list[TransitionRecord]:
-        """Return chronological transitions for (user_id, parameter_id), excluding excluded reports by default."""
-        clauses = ["cl.user_id = ?", "rp.user_id = ?", "cl.parameter_id = ?"]
-        params: list[Any] = [user_id, user_id, parameter_id]
-        if not include_excluded:
-            clauses.append("rp.is_excluded = 0")
-            clauses.append("(cl.previous_report_id IS NULL OR prev.is_excluded = 0)")
-        if start_date is not None:
-            clauses.append("rp.report_date >= ?")
-            params.append(start_date.isoformat())
-        if end_date is not None:
-            clauses.append("rp.report_date <= ?")
-            params.append(end_date.isoformat())
-        where_sql = " AND ".join(clauses)
-
-        base_select = f"""
-            SELECT cl.*
-            FROM change_log cl
-            JOIN reports rp ON rp.id = cl.report_id
-            LEFT JOIN reports prev ON prev.id = cl.previous_report_id
-            WHERE {where_sql}
-        """
-        connection = open_connection(self.db_path)
-        try:
-            if limit is not None:
-                rows = connection.execute(
-                    base_select + " ORDER BY rp.report_date DESC, rp.id DESC, cl.id DESC LIMIT ?;",
-                    (*params, limit),
-                ).fetchall()
-                rows = list(reversed(rows))
-            else:
-                rows = connection.execute(
-                    base_select + " ORDER BY rp.report_date ASC, rp.id ASC, cl.id ASC;",
-                    tuple(params),
-                ).fetchall()
-            return [_row_to_transition(row) for row in rows]
-        finally:
-            connection.close()
-
     def get_latest_report_explanation(
         self, user_id: str, report_id: int
     ) -> StoredReportExplanation | None:
@@ -2277,170 +2132,6 @@ class ReportRepository:
             except Exception:
                 connection.rollback()
                 raise
-        finally:
-            connection.close()
-
-    # --- Day 3B: Deterministic Longitudinal Query Helpers ---
-
-    def query_parameter_history(
-        self,
-        user_id: str,
-        parameter_id: str,
-        *,
-        start_date: datetime.date | None = None,
-        end_date: datetime.date | None = None,
-        include_excluded: bool = False,
-        verified_only: bool = True,
-        limit: int | None = None,
-    ) -> list[HistoryPoint]:
-        """Return chronological observations for (user_id, parameter_id) with date/limit filters.
-
-        Includes inactive historical parameters (does not filter parameter_registry.is_active).
-        When `limit` is provided, returns the latest `limit` observations in chronological order.
-        """
-        clauses = ["rp.user_id = ?", "rs.parameter_id = ?"]
-        params: list[Any] = [user_id, parameter_id]
-        if not include_excluded:
-            clauses.append("rp.is_excluded = 0")
-        if verified_only:
-            clauses.append("rs.parse_status = 'VERIFIED'")
-        if start_date is not None:
-            clauses.append("rp.report_date >= ?")
-            params.append(start_date.isoformat())
-        if end_date is not None:
-            clauses.append("rp.report_date <= ?")
-            params.append(end_date.isoformat())
-
-        where_sql = " AND ".join(clauses)
-        base_select = f"""
-            SELECT
-                rp.id AS report_id, rp.report_date, rp.lab_name, rp.is_excluded,
-                rp.file_name, rp.date_source,
-                rs.id AS result_id, rs.parameter_id, rs.original_name,
-                COALESCE(pr.canonical_name, rs.canonical_name) AS canonical_name,
-                pr.canonical_unit,
-                rs.value, rs.value_text, rs.value_canonical,
-                rs.unit, rs.unit_normalized, rs.ref_original_text, rs.ref_type,
-                rs.ref_low_canonical, rs.ref_high_canonical,
-                rs.ref_low_inclusive, rs.ref_high_inclusive,
-                rs.status, rs.parse_status, rs.lab_flag, rs.is_lab_critical,
-                rs.source_page, rs.source_position, rs.source_method, rs.source_raw_text
-            FROM results rs
-            JOIN reports rp ON rp.id = rs.report_id
-            LEFT JOIN parameter_registry pr ON pr.parameter_id = rs.parameter_id
-            WHERE {where_sql}
-        """
-
-        connection = open_connection(self.db_path)
-        try:
-            if limit is not None:
-                rows = connection.execute(
-                    base_select
-                    + " ORDER BY rp.report_date DESC, rp.id DESC, rs.source_page DESC, rs.source_position DESC LIMIT ?;",
-                    (*params, limit),
-                ).fetchall()
-                rows = list(reversed(rows))
-            else:
-                rows = connection.execute(
-                    base_select
-                    + " ORDER BY rp.report_date ASC, rp.id ASC, rs.source_page ASC, rs.source_position ASC;",
-                    tuple(params),
-                ).fetchall()
-            return [_row_to_history_point(row) for row in rows]
-        finally:
-            connection.close()
-
-    def get_report_observation_for_parameter(
-        self,
-        user_id: str,
-        report_id: int,
-        parameter_id: str,
-        *,
-        include_excluded: bool = False,
-        verified_only: bool = True,
-    ) -> list[HistoryPoint]:
-        """Return observations for (user_id, report_id, parameter_id) in deterministic order."""
-        clauses = ["rp.user_id = ?", "rp.id = ?", "rs.parameter_id = ?"]
-        params: list[Any] = [user_id, report_id, parameter_id]
-        if not include_excluded:
-            clauses.append("rp.is_excluded = 0")
-        if verified_only:
-            clauses.append("rs.parse_status = 'VERIFIED'")
-        where_sql = " AND ".join(clauses)
-
-        connection = open_connection(self.db_path)
-        try:
-            rows = connection.execute(
-                f"""
-                SELECT
-                    rp.id AS report_id, rp.report_date, rp.lab_name, rp.is_excluded,
-                    rp.file_name, rp.date_source,
-                    rs.id AS result_id, rs.parameter_id, rs.original_name,
-                    COALESCE(pr.canonical_name, rs.canonical_name) AS canonical_name,
-                    pr.canonical_unit,
-                    rs.value, rs.value_text, rs.value_canonical,
-                    rs.unit, rs.unit_normalized, rs.ref_original_text, rs.ref_type,
-                    rs.ref_low_canonical, rs.ref_high_canonical,
-                    rs.ref_low_inclusive, rs.ref_high_inclusive,
-                    rs.status, rs.parse_status, rs.lab_flag, rs.is_lab_critical,
-                    rs.source_page, rs.source_position, rs.source_method, rs.source_raw_text
-                FROM results rs
-                JOIN reports rp ON rp.id = rs.report_id
-                LEFT JOIN parameter_registry pr ON pr.parameter_id = rs.parameter_id
-                WHERE {where_sql}
-                ORDER BY rs.source_page ASC, rs.source_position ASC, rs.id ASC;
-                """,
-                tuple(params),
-            ).fetchall()
-            return [_row_to_history_point(row) for row in rows]
-        finally:
-            connection.close()
-
-    def get_filtered_change_log(
-        self,
-        user_id: str,
-        parameter_id: str,
-        *,
-        start_date: datetime.date | None = None,
-        end_date: datetime.date | None = None,
-        include_excluded: bool = False,
-        limit: int | None = None,
-    ) -> list[TransitionRecord]:
-        """Return chronological transitions for (user_id, parameter_id), excluding excluded reports by default."""
-        clauses = ["cl.user_id = ?", "rp.user_id = ?", "cl.parameter_id = ?"]
-        params: list[Any] = [user_id, user_id, parameter_id]
-        if not include_excluded:
-            clauses.append("rp.is_excluded = 0")
-            clauses.append("(cl.previous_report_id IS NULL OR prev.is_excluded = 0)")
-        if start_date is not None:
-            clauses.append("rp.report_date >= ?")
-            params.append(start_date.isoformat())
-        if end_date is not None:
-            clauses.append("rp.report_date <= ?")
-            params.append(end_date.isoformat())
-        where_sql = " AND ".join(clauses)
-
-        base_select = f"""
-            SELECT cl.*
-            FROM change_log cl
-            JOIN reports rp ON rp.id = cl.report_id
-            LEFT JOIN reports prev ON prev.id = cl.previous_report_id
-            WHERE {where_sql}
-        """
-        connection = open_connection(self.db_path)
-        try:
-            if limit is not None:
-                rows = connection.execute(
-                    base_select + " ORDER BY rp.report_date DESC, rp.id DESC, cl.id DESC LIMIT ?;",
-                    (*params, limit),
-                ).fetchall()
-                rows = list(reversed(rows))
-            else:
-                rows = connection.execute(
-                    base_select + " ORDER BY rp.report_date ASC, rp.id ASC, cl.id ASC;",
-                    tuple(params),
-                ).fetchall()
-            return [_row_to_transition(row) for row in rows]
         finally:
             connection.close()
 

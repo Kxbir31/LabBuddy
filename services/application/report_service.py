@@ -1,6 +1,7 @@
 """Application service for PDF report upload, management, and result viewing."""
 
 import datetime
+import logging
 import math
 import os
 import sqlite3
@@ -53,6 +54,8 @@ from services.report_parser import parse_report
 from services.result_schemas import ParseStatus, ResultStatus
 
 UPLOAD_CHUNK_SIZE = 65536
+_ORIGINAL_REBUILD_USER_MEMORY = rebuild_user_memory
+logger = logging.getLogger(__name__)
 
 
 class ReportAppService:
@@ -148,6 +151,11 @@ class ReportAppService:
                 ],
             }
 
+            rebuilder_hook = (
+                None
+                if rebuild_user_memory is _ORIGINAL_REBUILD_USER_MEMORY
+                else (lambda _conn, uid: rebuild_user_memory(self.repository, uid))
+            )
             try:
                 report_id = self.repository.save_report(
                     user_id=user_id,
@@ -157,21 +165,27 @@ class ReportAppService:
                     date_source=date_source,
                     processing_status=processing_status,
                     extraction_metadata=extraction_metadata,
+                    rebuild_memory=True,
+                    memory_rebuilder=rebuilder_hook,
                 )
             except DuplicateReportError as exc:
                 raise ConflictError(str(exc)) from exc
             except sqlite3.IntegrityError as exc:
-                raise ConflictError(
-                    "Duplicate report: this PDF has already been uploaded."
+                if "reports.user_id, reports.file_hash" in str(exc):
+                    raise ConflictError(
+                        "Duplicate report: this PDF has already been uploaded."
+                    ) from exc
+                logger.warning(
+                    "Atomic report upload integrity failure: %s", type(exc).__name__
+                )
+                raise ProcessingError(
+                    "Report ingestion failed while updating longitudinal memory. No partial data was retained."
                 ) from exc
-
-            try:
-                rebuild_user_memory(self.repository, user_id)
             except Exception as exc:
-                try:
-                    self.repository.delete_report(report_id)
-                except Exception:
-                    pass
+                logger.warning(
+                    "Atomic report upload failed and rolled back: %s",
+                    type(exc).__name__,
+                )
                 raise ProcessingError(
                     "Report ingestion failed while updating longitudinal memory. No partial data was retained."
                 ) from exc
