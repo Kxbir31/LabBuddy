@@ -143,3 +143,4 @@ def mixed_report_pdf(tmp_path: Path) -> Path:
     table.drawOn(pdf_canvas, 50, 520)
     pdf_canvas.save()
     return pdf_path
+# conftest
