@@ -8,6 +8,7 @@ subsequent LLM requests (both across turns and within the same Runner invocation
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from google.adk.agents.callback_context import CallbackContext
@@ -27,9 +28,9 @@ TRUSTED_MODEL_EVENT_IDS_KEY = "trusted_model_event_ids"
 SAFE_OVERRIDES_KEY = "safe_overrides"
 
 
-def get_trusted_model_event_ids(state: dict[str, Any] | None) -> set[str]:
+def get_trusted_model_event_ids(state: Mapping[str, Any] | None) -> set[str]:
     """Return the set of explicitly approved model event IDs from session state."""
-    if not isinstance(state, dict):
+    if not isinstance(state, Mapping):
         return set()
     raw = state.get(TRUSTED_MODEL_EVENT_IDS_KEY)
     if not isinstance(raw, list):
@@ -37,9 +38,9 @@ def get_trusted_model_event_ids(state: dict[str, Any] | None) -> set[str]:
     return {item for item in raw if isinstance(item, str) and item}
 
 
-def get_safe_overrides(state: dict[str, Any] | None) -> dict[str, str]:
+def get_safe_overrides(state: Mapping[str, Any] | None) -> dict[str, str]:
     """Return explicit safe replacement strings keyed by model event ID."""
-    if not isinstance(state, dict):
+    if not isinstance(state, Mapping):
         return {}
     raw = state.get(SAFE_OVERRIDES_KEY)
     if not isinstance(raw, dict):
@@ -178,8 +179,8 @@ def sanitize_llm_request_contents(
         return
 
     session = callback_context.session
-    trusted_ids = get_trusted_model_event_ids(callback_context.state)
-    safe_overrides = get_safe_overrides(callback_context.state)
+    trusted_ids = get_trusted_model_event_ids(session.state)
+    safe_overrides = get_safe_overrides(session.state)
 
     model_ev_by_fc_id: dict[str, Event] = {}
     pure_text_events: list[tuple[Event, bool, str]] = []
