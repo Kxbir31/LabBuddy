@@ -12,7 +12,13 @@ from google.adk.events import Event, EventActions
 from google.adk.sessions import BaseSessionService, Session
 from google.adk.sessions.base_session_service import GetSessionConfig
 
-from agents.adk_sessions import SanitizedSessionService
+from agents.adk_sessions import (
+    SAFE_OVERRIDES_KEY,
+    TRUSTED_MODEL_EVENT_IDS_KEY,
+    SanitizedSessionService,
+    get_safe_overrides,
+    get_trusted_model_event_ids,
+)
 from agents.chat_grounding import validate_chat_response
 from agents.longitudinal_chat_agent import (
     CHAT_APP_NAME,
@@ -40,11 +46,26 @@ CHAT_TURN_TIMEOUT_SECONDS = 45.0
 logger = logging.getLogger(__name__)
 
 
+def _last_user_text_index(events: list[Event]) -> int:
+    """Return index of the latest user text message event, or -1 if absent."""
+    for idx in range(len(events) - 1, -1, -1):
+        ev = events[idx]
+        if (
+            ev.content
+            and ev.content.role == "user"
+            and ev.content.parts
+            and any(
+                getattr(p, "text", None) and p.text.strip() for p in ev.content.parts
+            )
+        ):
+            return idx
+    return -1
+
+
 def _extract_messages(session: Session) -> list[ChatMessageItem]:
-    """Extract user and final assistant text messages from ADK session events."""
-    overrides = session.state.get("safe_overrides", {})
-    if not isinstance(overrides, dict):
-        overrides = {}
+    """Extract user and approved/safe-overridden assistant messages from ADK events."""
+    overrides = get_safe_overrides(session.state)
+    trusted_ids = get_trusted_model_event_ids(session.state)
     items: list[ChatMessageItem] = []
     for ev in session.events:
         if not ev.content or not ev.content.parts:
@@ -59,9 +80,18 @@ def _extract_messages(session: Session) -> list[ChatMessageItem]:
         ]
         if not texts:
             continue
-        content = "\n".join(texts)
-        if role == "model" and ev.id in overrides:
-            content = str(overrides[ev.id])
+        if role == "model":
+            if ev.id in overrides:
+                content = str(overrides[ev.id]).strip()
+                if not content:
+                    continue
+            elif ev.id in trusted_ids:
+                content = "\n".join(texts)
+            else:
+                # Fail-closed: never surface unapproved model text.
+                continue
+        else:
+            content = "\n".join(texts)
         ts = datetime.datetime.fromtimestamp(
             ev.timestamp or session.last_update_time, tz=datetime.timezone.utc
         )
@@ -93,6 +123,11 @@ class LongitudinalChatService:
             session_service
             if isinstance(session_service, SanitizedSessionService)
             else SanitizedSessionService(session_service)
+        )
+        self._raw_session_service: BaseSessionService = (
+            self.session_service.inner
+            if isinstance(self.session_service, SanitizedSessionService)
+            else session_service
         )
         self.ai_settings = ai_settings
         self.agent_builder = agent_builder
@@ -202,6 +237,7 @@ class LongitudinalChatService:
         if session is None:
             raise ResourceNotFoundError(f"Chat session '{session_id}' not found.")
 
+        final_model_event_ids: list[str] = []
         try:
             raw_reply, tool_trace = await asyncio.wait_for(
                 run_chat_turn(
@@ -213,6 +249,7 @@ class LongitudinalChatService:
                     user_message=cleaned,
                     settings=self.ai_settings,
                     agent_builder=self.agent_builder,
+                    final_model_event_ids=final_model_event_ids,
                 ),
                 timeout=self.timeout_seconds,
             )
@@ -251,59 +288,104 @@ class LongitudinalChatService:
             registry_entries=registry_entries,
         )
 
-        if grounding.status == "WARNING":
-            refreshed = await self.session_service.get_session(
-                app_name=CHAT_APP_NAME,
-                user_id=user_id,
-                session_id=session_id,
+        # Persist explicit trust/override decisions using raw session state while
+        # keeping all unapproved model text fail-closed in sanitized history.
+        refreshed = await self._raw_session_service.get_session(
+            app_name=CHAT_APP_NAME,
+            user_id=user_id,
+            session_id=session_id,
+        )
+        if refreshed is None or not refreshed.events:
+            raise ProcessingError(
+                "Unable to verify conversation state safely. Please retry your message."
             )
-            if refreshed is not None and refreshed.events:
-                last_user_idx = -1
-                for idx in range(len(refreshed.events) - 1, -1, -1):
-                    ev = refreshed.events[idx]
-                    if (
-                        ev.content
-                        and ev.content.role == "user"
-                        and ev.content.parts
-                        and any(
-                            getattr(p, "text", None) and p.text.strip()
-                            for p in ev.content.parts
-                        )
-                    ):
-                        last_user_idx = idx
-                        break
 
-                turn_events = refreshed.events[last_user_idx + 1 :]
-                model_text_events = [
-                    ev
-                    for ev in turn_events
-                    if ev.content
-                    and ev.content.role == "model"
-                    and ev.content.parts
-                    and any(
-                        getattr(p, "text", None) and p.text.strip()
-                        for p in ev.content.parts
+        last_user_idx = _last_user_text_index(refreshed.events)
+        turn_events = refreshed.events[last_user_idx + 1 :]
+        turn_model_text_events = [
+            ev
+            for ev in turn_events
+            if ev.content
+            and ev.content.role == "model"
+            and ev.content.parts
+            and any(
+                getattr(p, "text", None) and p.text.strip() for p in ev.content.parts
+            )
+        ]
+
+        if grounding.status == "VALID":
+            validated_id_set = set(final_model_event_ids)
+            approved_in_turn = [
+                ev.id
+                for ev in turn_model_text_events
+                if ev.id in validated_id_set
+            ]
+            if not approved_in_turn:
+                raise ProcessingError(
+                    "Unable to verify approved assistant response. Please retry your message."
+                )
+            existing_trusted = get_trusted_model_event_ids(refreshed.state)
+            existing_overrides = get_safe_overrides(refreshed.state)
+            new_trusted = sorted(
+                (existing_trusted | set(approved_in_turn)) - set(existing_overrides.keys())
+            )
+            state_delta: dict[str, Any] = {TRUSTED_MODEL_EVENT_IDS_KEY: new_trusted}
+            try:
+                await self.session_service.append_event(
+                    refreshed,
+                    Event(
+                        author="system",
+                        actions=EventActions(state_delta=state_delta),
+                    ),
+                )
+            except StaleSessionError as exc:
+                raise ConflictError(
+                    "Conversation was updated by another request; please retry your message."
+                ) from exc
+            except Exception as exc:
+                logger.warning(
+                    "Failed to persist trusted event IDs for session=%s: %s",
+                    session_id,
+                    type(exc).__name__,
+                )
+                raise ProcessingError(
+                    "Unable to save verified conversation state. Please retry your message."
+                ) from exc
+        else:
+            if turn_model_text_events:
+                overrides = dict(get_safe_overrides(refreshed.state))
+                for earlier_ev in turn_model_text_events[:-1]:
+                    overrides[earlier_ev.id] = ""
+                overrides[turn_model_text_events[-1].id] = grounding.safe_response
+                turn_ids = {ev.id for ev in turn_model_text_events}
+                remaining_trusted = sorted(
+                    get_trusted_model_event_ids(refreshed.state) - turn_ids
+                )
+                state_delta = {
+                    SAFE_OVERRIDES_KEY: overrides,
+                    TRUSTED_MODEL_EVENT_IDS_KEY: remaining_trusted,
+                }
+                try:
+                    await self.session_service.append_event(
+                        refreshed,
+                        Event(
+                            author="system",
+                            actions=EventActions(state_delta=state_delta),
+                        ),
                     )
-                ]
-                if model_text_events:
-                    overrides = dict(refreshed.state.get("safe_overrides", {}))
-                    for earlier_ev in model_text_events[:-1]:
-                        overrides[earlier_ev.id] = ""
-                    overrides[model_text_events[-1].id] = grounding.safe_response
-                    try:
-                        await self.session_service.append_event(
-                            refreshed,
-                            Event(
-                                author="system",
-                                actions=EventActions(
-                                    state_delta={"safe_overrides": overrides}
-                                ),
-                            ),
-                        )
-                    except StaleSessionError as exc:
-                        raise ConflictError(
-                            "Conversation was updated by another request; please retry your message."
-                        ) from exc
+                except StaleSessionError as exc:
+                    raise ConflictError(
+                        "Conversation was updated by another request; please retry your message."
+                    ) from exc
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to persist safe override for session=%s: %s",
+                        session_id,
+                        type(exc).__name__,
+                    )
+                    raise ProcessingError(
+                        "Unable to save safe response override. The unverified response remains excluded."
+                    ) from exc
 
         limitations: list[str] = []
         for entry in tool_trace:

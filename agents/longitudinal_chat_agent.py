@@ -12,7 +12,7 @@ from google.adk.runners import Runner
 from google.adk.sessions import BaseSessionService
 from google.genai import types
 
-from agents.adk_sessions import SanitizedSessionService
+from agents.adk_sessions import FailClosedHistoryPlugin, SanitizedSessionService
 from agents.llm_reliability import ReliableGroqLlm
 from agents.longitudinal_tools import build_longitudinal_tools
 from config.settings import Settings, get_settings
@@ -108,6 +108,7 @@ async def run_chat_turn(
     user_message: str,
     settings: Settings | None = None,
     agent_builder: Callable[..., LlmAgent] | None = None,
+    final_model_event_ids: list[str] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Execute one conversational turn through the ADK Runner and return (reply, tool_trace)."""
     active_settings = settings or get_settings()
@@ -139,6 +140,7 @@ async def run_chat_turn(
         agent=agent,
         app_name=CHAT_APP_NAME,
         session_service=safe_session_service,
+        plugins=[FailClosedHistoryPlugin()],
     )
     message = types.Content(role="user", parts=[types.Part(text=user_message)])
     run_config = RunConfig(max_llm_calls=MAX_LLM_CALLS_PER_TURN)
@@ -151,9 +153,13 @@ async def run_chat_turn(
         run_config=run_config,
     ):
         if event.is_final_response() and event.content and event.content.parts:
+            has_text = False
             for part in event.content.parts:
                 if getattr(part, "text", None):
                     final_parts.append(part.text)
+                    has_text = True
+            if has_text and final_model_event_ids is not None and event.id:
+                final_model_event_ids.append(event.id)
 
     reply_text = "\n".join(final_parts).strip()
     return reply_text, tool_trace
