@@ -11,12 +11,16 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from google.adk.agents import LlmAgent
+from google.adk.agents import BaseAgent, LlmAgent
+from google.adk.agents.callback_context import CallbackContext
+from google.adk.agents.invocation_context import InvocationContext
 from google.adk.errors._stale_session_error import StaleSessionError
-from google.adk.events import Event
+from google.adk.events import Event, EventActions
 from google.adk.models.base_llm import BaseLlm
 from google.adk.models.llm_request import LlmRequest
 from google.adk.models.llm_response import LlmResponse
+from google.adk.plugins.base_plugin import BasePlugin
+from google.adk.runners import Runner
 from google.adk.sessions.sqlite_session_service import SqliteSessionService
 from google.genai import types
 from pydantic import Field
@@ -24,9 +28,11 @@ from pydantic import Field
 from agents.adk_sessions import (
     SAFE_OVERRIDES_KEY,
     TRUSTED_MODEL_EVENT_IDS_KEY,
+    FailClosedHistoryPlugin,
+    SanitizedSessionService,
     get_trusted_model_event_ids,
 )
-from agents.longitudinal_chat_agent import CHAT_APP_NAME
+from agents.longitudinal_chat_agent import CHAT_APP_NAME, ReplyFragment, ValidatedReply
 from app.exceptions import ConflictError, ProcessingError
 from config.settings import Settings
 from database.models import DateSource
@@ -578,4 +584,827 @@ def test_multi_user_isolation_and_concurrent_trust_conflict(
     raw_b_after = asyncio.run(ss.get_session(app_name=CHAT_APP_NAME, user_id="bob", session_id=sb.session_id))
     assert raw_b_after is not None
     assert get_trusted_model_event_ids(raw_b_after.state) == set()
+    asyncio.run(ss.close())
+
+
+# ---------------------------------------------------------------------------
+# Day 5.2 regression tests — exact event-level trust approval & mapping safety
+# ---------------------------------------------------------------------------
+
+
+class _MultiEventTurnAgent(BaseAgent):
+    """Custom ADK BaseAgent yielding scripted events (including tool calls & multi-final events)."""
+
+    name: str = "labbuddy_longitudinal_assistant"
+    llm: _RecordingLlm
+    tools: list[Any] = Field(default_factory=list)
+    events_per_turn: list[list[dict[str, Any]]] = Field(default_factory=list)
+    turn_idx: int = 0
+
+    async def _run_async_impl(
+        self, ctx: InvocationContext
+    ) -> AsyncGenerator[Event, None]:
+        spec_list = self.events_per_turn[self.turn_idx]
+        self.turn_idx += 1
+        tool_map = {fn.__name__: fn for fn in self.tools}
+
+        for spec in spec_list:
+            kind = spec["kind"]
+            if kind == "tool_call":
+                call_id = spec["id"]
+                tname = spec["name"]
+                targs = spec["args"]
+                preamble = spec.get("preamble")
+                parts: list[types.Part] = []
+                if preamble is not None:
+                    parts.append(types.Part(text=preamble))
+                parts.append(
+                    types.Part(
+                        function_call=types.FunctionCall(
+                            id=call_id, name=tname, args=targs
+                        )
+                    )
+                )
+                yield Event(
+                    invocation_id=ctx.invocation_id,
+                    author=self.name,
+                    content=types.Content(role="model", parts=parts),
+                )
+                result = tool_map[tname](**targs)
+                yield Event(
+                    invocation_id=ctx.invocation_id,
+                    author=self.name,
+                    content=types.Content(
+                        role="user",
+                        parts=[
+                            types.Part(
+                                function_response=types.FunctionResponse(
+                                    id=call_id, name=tname, response=result
+                                )
+                            )
+                        ],
+                    ),
+                )
+            elif kind == "model_text":
+                yield Event(
+                    invocation_id=ctx.invocation_id,
+                    author=self.name,
+                    content=types.Content(
+                        role="model", parts=[types.Part(text=spec["text"])]
+                    ),
+                    partial=spec.get("partial", False),
+                    error_code=spec.get("error_code"),
+                    actions=EventActions(
+                        skip_summarization=spec.get("skip_summarization", False)
+                    ),
+                )
+            elif kind == "llm_call":
+                req = LlmRequest(
+                    model=self.llm.model,
+                    contents=[
+                        ev.content
+                        for ev in ctx.session.events
+                        if ev.content is not None
+                    ],
+                )
+                # Invoke the real ADK before_model_callback plugins so FailClosedHistoryPlugin runs.
+                if ctx.plugin_manager is not None:
+                    from google.adk.agents.callback_context import CallbackContext as _CC
+
+                    await ctx.plugin_manager.run_before_model_callback(
+                        callback_context=_CC(ctx),
+                        llm_request=req,
+                    )
+                async for resp in self.llm.generate_content_async(req):
+                    yield Event(
+                        invocation_id=ctx.invocation_id,
+                        author=self.name,
+                        content=resp.content,
+                    )
+
+
+class _MutateModelTextPlugin(BasePlugin):
+    """Plugin simulating upstream content merging/transformation before fail-closed check."""
+
+    def __init__(self, transform: Any) -> None:
+        super().__init__(name="test_mutate_model_text")
+        self._transform = transform
+
+    async def before_model_callback(
+        self, *, callback_context: CallbackContext, llm_request: LlmRequest
+    ) -> LlmResponse | None:
+        llm_request.contents = self._transform(llm_request.contents)
+        return None
+
+
+def test_day5_2_multiple_final_events_only_validated_event_approved(
+    tmp_path: Path,
+) -> None:
+    """Scenarios 1, 2, 5, 10, 12: extra/unrelated final model event never becomes trusted."""
+    repo = ReportRepository(tmp_path / "c52_1.db")
+    _seed_hb_user(repo, "u1")
+    chat_db = tmp_path / "s52_1.db"
+    ss = SqliteSessionService(str(chat_db))
+    llm = _RecordingLlm(
+        script=[
+            _fc_response("fc_52_t2"),
+            _text_response("On 2026-02-01 your Hemoglobin was 15.0 g/dL (NORMAL)."),
+            _fc_response("fc_52_t3"),
+            _text_response("On 2026-02-01 your Hemoglobin was 15.0 g/dL."),
+        ]
+    )
+
+    # Turn 1 emits: tool call -> safe final Event A -> unrelated unsafe final Event B (error_code set
+    # so Event.is_final_response() is True, yet Event B is excluded from ValidatedReply.fragments).
+    turn1_agent = _MultiEventTurnAgent(
+        llm=llm,
+        events_per_turn=[
+            [
+                {
+                    "kind": "tool_call",
+                    "id": "fc_52_t1",
+                    "name": "get_parameter_history",
+                    "args": {"parameter_id": "CBC_HEMOGLOBIN"},
+                },
+                {
+                    "kind": "model_text",
+                    "text": "On 2026-02-01 your Hemoglobin was 15.0 g/dL.",
+                },
+                {
+                    "kind": "model_text",
+                    "text": "Your latest hemoglobin is 100.0 g/dL.",
+                    "error_code": "EXTRA_FINAL_EVENT",
+                },
+            ]
+        ],
+    )
+
+    def _builder(*, tools: list[Any]) -> BaseAgent:
+        if turn1_agent.turn_idx == 0:
+            turn1_agent.tools = tools
+            return turn1_agent
+        return LlmAgent(
+            name="labbuddy_longitudinal_assistant",
+            model=llm,
+            instruction="Test instruction",
+            tools=tools,
+        )
+
+    svc = LongitudinalChatService(
+        repository=repo,
+        session_service=ss,
+        ai_settings=Settings(_env_file=None, groq_api_key="test-key"),
+        agent_builder=_builder,
+    )
+    sess = asyncio.run(svc.create_session("u1"))
+
+    t1 = asyncio.run(svc.send_message("u1", sess.session_id, "Latest hemoglobin?"))
+    assert t1.grounding_status == "VALID"
+    assert "15.0 g/dL" in t1.reply
+    assert "100.0" not in t1.reply
+
+    raw_t1 = asyncio.run(
+        ss.get_session(app_name=CHAT_APP_NAME, user_id="u1", session_id=sess.session_id)
+    )
+    assert raw_t1 is not None
+    ev_a = next(
+        ev
+        for ev in raw_t1.events
+        if ev.content
+        and ev.content.role == "model"
+        and any("15.0 g/dL" in (p.text or "") for p in ev.content.parts or [])
+    )
+    ev_b = next(
+        ev
+        for ev in raw_t1.events
+        if ev.content
+        and ev.content.role == "model"
+        and any("100.0 g/dL" in (p.text or "") for p in ev.content.parts or [])
+    )
+    assert ev_b.is_final_response() is True
+    trusted_after_t1 = get_trusted_model_event_ids(raw_t1.state)
+    assert trusted_after_t1 == {ev_a.id}
+    assert ev_b.id not in trusted_after_t1
+
+    # Simulate restart after successful trust approval (Scenario 10).
+    asyncio.run(ss.close())
+    restarted_ss = SqliteSessionService(str(chat_db))
+    restarted_svc = LongitudinalChatService(
+        repository=repo,
+        session_service=restarted_ss,
+        ai_settings=Settings(_env_file=None, groq_api_key="test-key"),
+        agent_builder=lambda *, tools: LlmAgent(
+            name="labbuddy_longitudinal_assistant",
+            model=llm,
+            instruction="Test instruction",
+            tools=tools,
+        ),
+    )
+
+    t2 = asyncio.run(restarted_svc.send_message("u1", sess.session_id, "Check again."))
+    assert t2.grounding_status == "VALID"
+    t2_req = llm.captured_requests[0]
+    assert "15.0 g/dL" in _all_text(t2_req)
+    assert "100.0" not in _all_text(t2_req)
+
+    # Later turn (Scenario 12) proves Event B was never approved and never appears.
+    t3 = asyncio.run(restarted_svc.send_message("u1", sess.session_id, "Summary please."))
+    assert t3.grounding_status == "VALID"
+    t3_req = llm.captured_requests[2]
+    assert "100.0" not in _all_text(t3_req)
+    assert "15.0 g/dL (NORMAL)" in _all_text(t3_req)
+
+    raw_final = asyncio.run(
+        restarted_ss.get_session(
+            app_name=CHAT_APP_NAME, user_id="u1", session_id=sess.session_id
+        )
+    )
+    assert raw_final is not None
+    trusted_final = get_trusted_model_event_ids(raw_final.state)
+    assert ev_a.id in trusted_final
+    assert ev_b.id not in trusted_final
+    assert len(trusted_final) == 3
+    asyncio.run(restarted_ss.close())
+
+
+def test_day5_2_extra_persisted_final_event_absent_from_reply_stays_untrusted(
+    tmp_path: Path,
+) -> None:
+    """Scenario 5: final model event present in session DB but absent from raw_reply is untrusted."""
+    repo = ReportRepository(tmp_path / "c52_2.db")
+    _seed_hb_user(repo, "u1")
+    chat_db = tmp_path / "s52_2.db"
+    ss = SqliteSessionService(str(chat_db))
+    llm = _RecordingLlm(
+        script=[
+            _fc_response("fc_52_s5_2"),
+            _text_response("On 2026-02-01 your Hemoglobin was 15.0 g/dL."),
+        ]
+    )
+
+    class _SideChannelPersistAgent(BaseAgent):
+        name: str = "labbuddy_longitudinal_assistant"
+        tools: list[Any] = Field(default_factory=list)
+        raw_ss: Any = None
+        user_id: str = "u1"
+        session_id: str = ""
+
+        async def _run_async_impl(
+            self, ctx: InvocationContext
+        ) -> AsyncGenerator[Event, None]:
+            tool_map = {fn.__name__: fn for fn in self.tools}
+            yield Event(
+                invocation_id=ctx.invocation_id,
+                author=self.name,
+                content=types.Content(
+                    role="model",
+                    parts=[
+                        types.Part(
+                            function_call=types.FunctionCall(
+                                id="fc_52_s5_1",
+                                name="get_parameter_history",
+                                args={"parameter_id": "CBC_HEMOGLOBIN"},
+                            )
+                        )
+                    ],
+                ),
+            )
+            result = tool_map["get_parameter_history"](parameter_id="CBC_HEMOGLOBIN")
+            yield Event(
+                invocation_id=ctx.invocation_id,
+                author=self.name,
+                content=types.Content(
+                    role="user",
+                    parts=[
+                        types.Part(
+                            function_response=types.FunctionResponse(
+                                id="fc_52_s5_1",
+                                name="get_parameter_history",
+                                response=result,
+                            )
+                        )
+                    ],
+                ),
+            )
+            # Persist an extra unreturned final model event directly into session history.
+            current = await self.raw_ss.get_session(
+                app_name=CHAT_APP_NAME, user_id=self.user_id, session_id=self.session_id
+            )
+            assert current is not None
+            await self.raw_ss.append_event(
+                current,
+                Event(
+                    invocation_id=ctx.invocation_id,
+                    author=self.name,
+                    content=types.Content(
+                        role="model",
+                        parts=[types.Part(text="EXTRA_UNRETURNED_888.8 g/dL")],
+                    ),
+                ),
+            )
+            yield Event(
+                invocation_id=ctx.invocation_id,
+                author=self.name,
+                content=types.Content(
+                    role="model",
+                    parts=[types.Part(text="On 2026-02-01 your Hemoglobin was 15.0 g/dL.")],
+                ),
+            )
+
+    sess = asyncio.run(ss.create_session(app_name=CHAT_APP_NAME, user_id="u1"))
+    created_holder: list[bool] = []
+
+    def _builder(*, tools: list[Any]) -> BaseAgent:
+        if not created_holder:
+            created_holder.append(True)
+            return _SideChannelPersistAgent(
+                tools=tools, raw_ss=ss, user_id="u1", session_id=sess.id
+            )
+        return LlmAgent(
+            name="labbuddy_longitudinal_assistant",
+            model=llm,
+            instruction="Test instruction",
+            tools=tools,
+        )
+
+    svc = LongitudinalChatService(
+        repository=repo,
+        session_service=ss,
+        ai_settings=Settings(_env_file=None, groq_api_key="test-key"),
+        agent_builder=_builder,
+    )
+    t1 = asyncio.run(svc.send_message("u1", sess.id, "Latest hemoglobin?"))
+    assert t1.grounding_status == "VALID"
+
+    raw = asyncio.run(ss.get_session(app_name=CHAT_APP_NAME, user_id="u1", session_id=sess.id))
+    assert raw is not None
+    extra_ev = next(
+        ev
+        for ev in raw.events
+        if ev.content
+        and ev.content.role == "model"
+        and any("EXTRA_UNRETURNED_888.8" in (p.text or "") for p in ev.content.parts or [])
+    )
+    good_ev = next(
+        ev
+        for ev in raw.events
+        if ev.content
+        and ev.content.role == "model"
+        and any("15.0 g/dL" in (p.text or "") for p in ev.content.parts or [])
+    )
+    trusted = get_trusted_model_event_ids(raw.state)
+    assert trusted == {good_ev.id}
+    assert extra_ev.id not in trusted
+
+    t2 = asyncio.run(svc.send_message("u1", sess.id, "Repeat latest hemoglobin."))
+    assert t2.grounding_status == "VALID"
+    t2_req = llm.captured_requests[0]
+    assert "EXTRA_UNRETURNED_888.8" not in _all_text(t2_req)
+    assert "15.0 g/dL" in _all_text(t2_req)
+    asyncio.run(ss.close())
+
+
+def test_day5_2_multi_fragment_validated_and_rejected_with_restart(
+    tmp_path: Path,
+) -> None:
+    """Scenarios 3, 4, 11: multi-fragment aggregate approves all exact contributors or rejects all."""
+    repo = ReportRepository(tmp_path / "c52_3.db")
+    _seed_hb_user(repo, "u1")
+    chat_db = tmp_path / "s52_3.db"
+    ss = SqliteSessionService(str(chat_db))
+    llm = _RecordingLlm(
+        script=[
+            _fc_response("fc_52_after_valid"),
+            _text_response("On 2026-02-01 your Hemoglobin was 15.0 g/dL."),
+            _fc_response("fc_52_after_warn"),
+            _text_response("On 2026-02-01 your Hemoglobin was 15.0 g/dL."),
+        ]
+    )
+
+    frag_agent = _MultiEventTurnAgent(
+        llm=llm,
+        events_per_turn=[
+            [
+                {
+                    "kind": "tool_call",
+                    "id": "fc_52_frag_ok",
+                    "name": "get_parameter_history",
+                    "args": {"parameter_id": "CBC_HEMOGLOBIN"},
+                },
+                {
+                    "kind": "model_text",
+                    "text": "On 2026-02-01 your Hemoglobin was 15.0 g/dL",
+                },
+                {
+                    "kind": "model_text",
+                    "text": "and its status was NORMAL.",
+                },
+            ],
+            [
+                {
+                    "kind": "tool_call",
+                    "id": "fc_52_frag_bad",
+                    "name": "get_parameter_history",
+                    "args": {"parameter_id": "CBC_HEMOGLOBIN"},
+                },
+                {
+                    "kind": "model_text",
+                    "text": "On 2026-01-01 your Hemoglobin was 12.0 g/dL.",
+                },
+                {
+                    "kind": "model_text",
+                    "text": "On 2026-02-01 your Hemoglobin was 100.0 g/dL.",
+                },
+            ],
+        ],
+    )
+    use_frag = {"enabled": True}
+
+    def _builder(*, tools: list[Any]) -> BaseAgent:
+        if use_frag["enabled"]:
+            frag_agent.tools = tools
+            return frag_agent
+        return LlmAgent(
+            name="labbuddy_longitudinal_assistant",
+            model=llm,
+            instruction="Test instruction",
+            tools=tools,
+        )
+
+    svc = LongitudinalChatService(
+        repository=repo,
+        session_service=ss,
+        ai_settings=Settings(_env_file=None, groq_api_key="test-key"),
+        agent_builder=_builder,
+    )
+    sess = asyncio.run(svc.create_session("u1"))
+
+    # Turn 1 (Scenario 3): valid multi-fragment reply -> BOTH contributing event IDs approved.
+    t1 = asyncio.run(svc.send_message("u1", sess.session_id, "Latest Hb status?"))
+    assert t1.grounding_status == "VALID"
+    raw_t1 = asyncio.run(
+        ss.get_session(app_name=CHAT_APP_NAME, user_id="u1", session_id=sess.session_id)
+    )
+    assert raw_t1 is not None
+    frag1 = next(
+        ev
+        for ev in raw_t1.events
+        if ev.content and any("15.0 g/dL" in (p.text or "") for p in ev.content.parts or [])
+    )
+    frag2 = next(
+        ev
+        for ev in raw_t1.events
+        if ev.content
+        and any("status was NORMAL." in (p.text or "") for p in ev.content.parts or [])
+    )
+    assert get_trusted_model_event_ids(raw_t1.state) == {frag1.id, frag2.id}
+
+    # Verify both approved fragments reach the next LLM request.
+    use_frag["enabled"] = False
+    t2 = asyncio.run(svc.send_message("u1", sess.session_id, "Confirm latest Hb."))
+    assert t2.grounding_status == "VALID"
+    t2_req_text = _all_text(llm.captured_requests[0])
+    assert "On 2026-02-01 your Hemoglobin was 15.0 g/dL" in t2_req_text
+    assert "and its status was NORMAL." in t2_req_text
+
+    # Turn 3 (Scenario 4): multi-fragment aggregate with one unsupported claim -> NEITHER approved.
+    use_frag["enabled"] = True
+    t3 = asyncio.run(svc.send_message("u1", sess.session_id, "Compare both Hb results."))
+    assert t3.grounding_status == "WARNING"
+    assert "100.0" not in t3.reply
+
+    raw_t3 = asyncio.run(
+        ss.get_session(app_name=CHAT_APP_NAME, user_id="u1", session_id=sess.session_id)
+    )
+    assert raw_t3 is not None
+    bad_f1 = next(
+        ev
+        for ev in raw_t3.events
+        if ev.content
+        and any("2026-01-01 your Hemoglobin was 12.0 g/dL." in (p.text or "") for p in ev.content.parts or [])
+    )
+    bad_f2 = next(
+        ev
+        for ev in raw_t3.events
+        if ev.content
+        and any("100.0 g/dL." in (p.text or "") for p in ev.content.parts or [])
+    )
+    trusted_after_t3 = get_trusted_model_event_ids(raw_t3.state)
+    assert bad_f1.id not in trusted_after_t3
+    assert bad_f2.id not in trusted_after_t3
+
+    # Restart after rejected multi-fragment turn (Scenario 11).
+    asyncio.run(ss.close())
+    restarted_ss = SqliteSessionService(str(chat_db))
+    restarted_svc = LongitudinalChatService(
+        repository=repo,
+        session_service=restarted_ss,
+        ai_settings=Settings(_env_file=None, groq_api_key="test-key"),
+        agent_builder=lambda *, tools: LlmAgent(
+            name="labbuddy_longitudinal_assistant",
+            model=llm,
+            instruction="Test instruction",
+            tools=tools,
+        ),
+    )
+    t4 = asyncio.run(restarted_svc.send_message("u1", sess.session_id, "Latest Hb?"))
+    assert t4.grounding_status == "VALID"
+    t4_req_text = _all_text(llm.captured_requests[2])
+    assert "100.0" not in t4_req_text
+    assert "2026-01-01 your Hemoglobin was 12.0 g/dL." not in t4_req_text
+    assert "Verified laboratory summary from your records" in t4_req_text
+    asyncio.run(restarted_ss.close())
+
+
+def test_day5_2_ambiguous_identical_mixed_merged_and_transformed_content_fails_closed(
+    tmp_path: Path,
+) -> None:
+    """Scenarios 6, 7, 8, 9: ambiguous, identical, merged, transformed, and conflicting-FC content."""
+    chat_db = tmp_path / "s52_4.db"
+    ss = SqliteSessionService(str(chat_db))
+
+    async def _run() -> None:
+        # Scenario 6 & 7: Identical adjacent text events (one trusted, one untrusted) + distinct trusted/untrusted.
+        s = await ss.create_session(app_name=CHAT_APP_NAME, user_id="u1")
+        await ss.append_event(
+            s,
+            Event(
+                author="user",
+                content=types.Content(role="user", parts=[types.Part(text="Turn 1")]),
+            ),
+        )
+        ev_dup_trusted = await ss.append_event(
+            s,
+            Event(
+                author="labbuddy_longitudinal_assistant",
+                content=types.Content(
+                    role="model", parts=[types.Part(text="IDENTICAL_AMBIGUOUS_TEXT")]
+                ),
+            ),
+        )
+        ev_dup_untrusted = await ss.append_event(
+            s,
+            Event(
+                author="labbuddy_longitudinal_assistant",
+                content=types.Content(
+                    role="model", parts=[types.Part(text="IDENTICAL_AMBIGUOUS_TEXT")]
+                ),
+            ),
+        )
+        ev_distinct_trusted = await ss.append_event(
+            s,
+            Event(
+                author="labbuddy_longitudinal_assistant",
+                content=types.Content(
+                    role="model", parts=[types.Part(text="TRUSTED_DISTINCT_TEXT")]
+                ),
+            ),
+        )
+        ev_distinct_untrusted = await ss.append_event(
+            s,
+            Event(
+                author="labbuddy_longitudinal_assistant",
+                content=types.Content(
+                    role="model", parts=[types.Part(text="UNTRUSTED_DISTINCT_TEXT")]
+                ),
+            ),
+        )
+        # Scenario 8: Conflicting duplicate function_call.id across two events (one trusted, one untrusted).
+        ev_fc_trusted = await ss.append_event(
+            s,
+            Event(
+                author="labbuddy_longitudinal_assistant",
+                content=types.Content(
+                    role="model",
+                    parts=[
+                        types.Part(text="CONFLICT_FC_TEXT"),
+                        types.Part(
+                            function_call=types.FunctionCall(
+                                id="fc_dup", name="noop_tool", args={}
+                            )
+                        ),
+                    ],
+                ),
+            ),
+        )
+        await ss.append_event(
+            s,
+            Event(
+                author="labbuddy_longitudinal_assistant",
+                content=types.Content(
+                    role="model",
+                    parts=[
+                        types.Part(text="CONFLICT_FC_UNTRUSTED_TEXT"),
+                        types.Part(
+                            function_call=types.FunctionCall(
+                                id="fc_dup", name="noop_tool", args={}
+                            )
+                        ),
+                    ],
+                ),
+            ),
+        )
+        await ss.append_event(
+            s,
+            Event(
+                author="labbuddy_longitudinal_assistant",
+                content=types.Content(
+                    role="user",
+                    parts=[
+                        types.Part(
+                            function_response=types.FunctionResponse(
+                                id="fc_dup", name="noop_tool", response={"ok": True}
+                            )
+                        )
+                    ],
+                ),
+            ),
+        )
+        # Scenario 9a: Consecutive output_transcription events merged by ADK _get_contents().
+        await ss.append_event(
+            s,
+            Event(
+                author="labbuddy_longitudinal_assistant",
+                output_transcription=types.Transcription(text="MERGED_TX_"),
+            ),
+        )
+        await ss.append_event(
+            s,
+            Event(
+                author="labbuddy_longitudinal_assistant",
+                output_transcription=types.Transcription(text="UNTRUSTED_777"),
+            ),
+        )
+        # Only approve ev_dup_trusted, ev_distinct_trusted, ev_fc_trusted (leave ev_dup_untrusted untrusted).
+        await ss.append_event(
+            s,
+            Event(
+                author="system",
+                actions=EventActions(
+                    state_delta={
+                        TRUSTED_MODEL_EVENT_IDS_KEY: [
+                            ev_dup_trusted.id,
+                            ev_distinct_trusted.id,
+                            ev_fc_trusted.id,
+                        ]
+                    }
+                ),
+            ),
+        )
+
+        # (A) Through RAW session service (simulating in-invocation collision where SanitizedSessionService
+        # did not pre-strip ev_dup_untrusted): FailClosedHistoryPlugin MUST drop ambiguous IDENTICAL_AMBIGUOUS_TEXT,
+        # drop UNTRUSTED_DISTINCT_TEXT, drop CONFLICT_FC_* text while keeping fc_dup, and drop merged transcription.
+        llm_raw = _RecordingLlm(script=[_text_response("ok")])
+        runner_raw = Runner(
+            agent=LlmAgent(
+                name="labbuddy_longitudinal_assistant",
+                model=llm_raw,
+                instruction="Test",
+                tools=[],
+            ),
+            app_name=CHAT_APP_NAME,
+            session_service=ss,
+            plugins=[FailClosedHistoryPlugin()],
+        )
+        async for _ in runner_raw.run_async(
+            user_id="u1",
+            session_id=s.id,
+            new_message=types.Content(role="user", parts=[types.Part(text="Check")]),
+        ):
+            pass
+
+        raw_req = llm_raw.captured_requests[0]
+        raw_blob = _all_text(raw_req)
+        assert "IDENTICAL_AMBIGUOUS_TEXT" not in raw_blob
+        assert "UNTRUSTED_DISTINCT_TEXT" not in raw_blob
+        assert "CONFLICT_FC_TEXT" not in raw_blob
+        assert "CONFLICT_FC_UNTRUSTED_TEXT" not in raw_blob
+        assert "MERGED_TX_" not in raw_blob
+        assert "UNTRUSTED_777" not in raw_blob
+        assert "TRUSTED_DISTINCT_TEXT" in raw_blob
+        assert any(
+            "function_call" in p and p["function_call"]["id"] == "fc_dup"
+            for m in raw_req
+            for p in m["parts"]
+        )
+        assert any(
+            "function_response" in p and p["function_response"]["id"] == "fc_dup"
+            for m in raw_req
+            for p in m["parts"]
+        )
+
+        # (B) Through SanitizedSessionService (cross-turn): ev_dup_untrusted is removed by exact ID,
+        # so ev_dup_trusted IS unambiguously preserved.
+        llm_san = _RecordingLlm(script=[_text_response("ok")])
+        runner_san = Runner(
+            agent=LlmAgent(
+                name="labbuddy_longitudinal_assistant",
+                model=llm_san,
+                instruction="Test",
+                tools=[],
+            ),
+            app_name=CHAT_APP_NAME,
+            session_service=SanitizedSessionService(ss),
+            plugins=[FailClosedHistoryPlugin()],
+        )
+        async for _ in runner_san.run_async(
+            user_id="u1",
+            session_id=s.id,
+            new_message=types.Content(role="user", parts=[types.Part(text="Check 2")]),
+        ):
+            pass
+        san_blob = _all_text(llm_san.captured_requests[0])
+        assert san_blob.count("IDENTICAL_AMBIGUOUS_TEXT") == 1
+        assert "TRUSTED_DISTINCT_TEXT" in san_blob
+        assert "UNTRUSTED_DISTINCT_TEXT" not in san_blob
+        assert "MERGED_TX_" not in san_blob
+        assert ev_dup_untrusted.id != ev_dup_trusted.id
+        assert ev_distinct_untrusted.id != ev_distinct_trusted.id
+
+        # (C) Scenario 9b: Upstream transformed/merged model text before FailClosedHistoryPlugin fails closed.
+        def _transform(contents: list[types.Content]) -> list[types.Content]:
+            out: list[types.Content] = []
+            for c in contents:
+                if (
+                    c.role == "model"
+                    and c.parts
+                    and any(p.text == "TRUSTED_DISTINCT_TEXT" for p in c.parts if p.text)
+                ):
+                    out.append(
+                        types.Content(
+                            role="model",
+                            parts=[types.Part(text="TRUSTED_DISTINCT_TEXT TRANSFORMED")],
+                        )
+                    )
+                else:
+                    out.append(c)
+            return out
+
+        llm_tx = _RecordingLlm(script=[_text_response("ok")])
+        runner_tx = Runner(
+            agent=LlmAgent(
+                name="labbuddy_longitudinal_assistant",
+                model=llm_tx,
+                instruction="Test",
+                tools=[],
+            ),
+            app_name=CHAT_APP_NAME,
+            session_service=SanitizedSessionService(ss),
+            plugins=[_MutateModelTextPlugin(_transform), FailClosedHistoryPlugin()],
+        )
+        async for _ in runner_tx.run_async(
+            user_id="u1",
+            session_id=s.id,
+            new_message=types.Content(role="user", parts=[types.Part(text="Check 3")]),
+        ):
+            pass
+        tx_blob = _all_text(llm_tx.captured_requests[0])
+        assert "TRANSFORMED" not in tx_blob
+
+    asyncio.run(_run())
+    asyncio.run(ss.close())
+
+
+def test_day5_2_mismatched_or_incomplete_provenance_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If ValidatedReply text/IDs diverge from raw_reply or lack event IDs, zero events are trusted."""
+    repo = ReportRepository(tmp_path / "c52_5.db")
+    _seed_hb_user(repo, "u1")
+    ss = SqliteSessionService(str(tmp_path / "s52_5.db"))
+    svc = _make_svc(
+        repo,
+        ss,
+        _RecordingLlm(
+            script=[_fc_response("fc_52_p1"), _text_response("On 2026-02-01 your Hemoglobin was 15.0 g/dL.")]
+        ),
+    )
+    sess = asyncio.run(svc.create_session("u1"))
+
+    import services.application.chat_service as chat_mod
+
+    orig_run = chat_mod.run_chat_turn
+
+    async def _incomplete_provenance_run(**kwargs: Any) -> tuple[str, list[dict[str, Any]]]:
+        sink = kwargs.get("validated_reply_sink")
+        reply, trace = await orig_run(**kwargs)
+        if sink is not None:
+            sink.clear()
+            sink.append(
+                ValidatedReply(
+                    text=reply,
+                    fragments=(ReplyFragment(event_id="", text=reply),),
+                    provenance_complete=False,
+                )
+            )
+        return reply, trace
+
+    monkeypatch.setattr(chat_mod, "run_chat_turn", _incomplete_provenance_run)
+    with pytest.raises(ProcessingError, match="verify approved assistant response"):
+        asyncio.run(svc.send_message("u1", sess.session_id, "Latest Hb?"))
+
+    raw = asyncio.run(ss.get_session(app_name=CHAT_APP_NAME, user_id="u1", session_id=sess.session_id))
+    assert raw is not None
+    assert get_trusted_model_event_ids(raw.state) == set()
     asyncio.run(ss.close())
