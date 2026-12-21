@@ -2,11 +2,13 @@
 
 import logging
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from google.adk.agents import LlmAgent
 from google.adk.agents.run_config import RunConfig
+from google.adk.events import Event
 from google.adk.models.lite_llm import LiteLlm
 from google.adk.runners import Runner
 from google.adk.sessions import BaseSessionService
@@ -61,6 +63,70 @@ class ChatAgentConfigurationError(RuntimeError):
     """Raised when required Groq/ADK configuration is missing."""
 
 
+@dataclass(frozen=True)
+class ReplyFragment:
+    """Exact text fragment contributed by a single ADK model event."""
+
+    event_id: str
+    text: str
+
+
+@dataclass(frozen=True)
+class ValidatedReply:
+    """Aggregate reply text paired with exact source event provenance.
+
+    When `provenance_complete` is True, `text` is deterministically equal to
+    `aggregate_reply_fragments(fragments)`. If any contributing final model text
+    lacked an event ID, `provenance_complete` is False and no events may be
+    approved.
+    """
+
+    text: str
+    fragments: tuple[ReplyFragment, ...]
+    provenance_complete: bool = True
+
+    @property
+    def source_event_ids(self) -> tuple[str, ...]:
+        if not self.provenance_complete:
+            return ()
+        return tuple(dict.fromkeys(f.event_id for f in self.fragments))
+
+
+def extract_event_text_parts(event: Event) -> tuple[str, ...]:
+    """Return non-whitespace text parts from an ADK event verbatim (no stripping)."""
+    if not event.content or not event.content.parts:
+        return ()
+    return tuple(
+        part.text
+        for part in event.content.parts
+        if isinstance(getattr(part, "text", None), str) and part.text.strip()
+    )
+
+
+def extract_event_reply_text(event: Event) -> str:
+    """Join an event's text parts with the canonical aggregation separator."""
+    return "\n".join(extract_event_text_parts(event))
+
+
+def aggregate_reply_fragments(fragments: Sequence[ReplyFragment]) -> str:
+    """Reconstruct the exact aggregate reply string sent to grounding validation."""
+    return "\n".join(f.text for f in fragments).strip()
+
+
+def is_pure_final_model_text_event(event: Event) -> bool:
+    """Return True only for non-partial, error-free model text final events."""
+    return bool(
+        event.is_final_response()
+        and not event.partial
+        and not event.error_code
+        and event.content
+        and event.content.role == "model"
+        and event.content.parts
+        and not event.get_function_calls()
+        and not event.get_function_responses()
+    )
+
+
 def resolve_groq_api_key(settings: Settings) -> str:
     """Return GROQ_API_KEY from settings or environment, or raise a clear error."""
     api_key = settings.groq_api_key or os.environ.get("GROQ_API_KEY")
@@ -108,7 +174,7 @@ async def run_chat_turn(
     user_message: str,
     settings: Settings | None = None,
     agent_builder: Callable[..., LlmAgent] | None = None,
-    final_model_event_ids: list[str] | None = None,
+    validated_reply_sink: list[ValidatedReply] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Execute one conversational turn through the ADK Runner and return (reply, tool_trace)."""
     active_settings = settings or get_settings()
@@ -145,21 +211,35 @@ async def run_chat_turn(
     message = types.Content(role="user", parts=[types.Part(text=user_message)])
     run_config = RunConfig(max_llm_calls=MAX_LLM_CALLS_PER_TURN)
 
-    final_parts: list[str] = []
+    fragments: list[ReplyFragment] = []
+    raw_collected_texts: list[str] = []
+    provenance_complete = True
     async for event in runner.run_async(
         user_id=user_id,
         session_id=session_id,
         new_message=message,
         run_config=run_config,
     ):
-        if event.is_final_response() and event.content and event.content.parts:
-            has_text = False
-            for part in event.content.parts:
-                if getattr(part, "text", None):
-                    final_parts.append(part.text)
-                    has_text = True
-            if has_text and final_model_event_ids is not None and event.id:
-                final_model_event_ids.append(event.id)
+        if is_pure_final_model_text_event(event):
+            event_text = extract_event_reply_text(event)
+            if event_text:
+                raw_collected_texts.append(event_text)
+                if event.id:
+                    fragments.append(ReplyFragment(event_id=event.id, text=event_text))
+                else:
+                    provenance_complete = False
 
-    reply_text = "\n".join(final_parts).strip()
+    if provenance_complete:
+        reply_text = aggregate_reply_fragments(fragments)
+    else:
+        reply_text = "\n".join(raw_collected_texts).strip()
+
+    if validated_reply_sink is not None:
+        validated_reply_sink.append(
+            ValidatedReply(
+                text=reply_text,
+                fragments=tuple(fragments),
+                provenance_complete=provenance_complete,
+            )
+        )
     return reply_text, tool_trace

@@ -87,6 +87,16 @@ def _extract_joined_text(content: types.Content | None) -> str:
     ).strip()
 
 
+def _extract_verbatim_text_parts(content: types.Content | None) -> tuple[str, ...]:
+    if not content or not content.parts:
+        return ()
+    return tuple(
+        part.text
+        for part in content.parts
+        if isinstance(getattr(part, "text", None), str)
+    )
+
+
 def _non_text_parts(content: types.Content) -> list[types.Part]:
     return [
         part for part in (content.parts or []) if getattr(part, "text", None) is None
@@ -182,33 +192,45 @@ def sanitize_llm_request_contents(
     trusted_ids = get_trusted_model_event_ids(session.state)
     safe_overrides = get_safe_overrides(session.state)
 
-    model_ev_by_fc_id: dict[str, Event] = {}
-    pure_text_events: list[tuple[Event, bool, str]] = []
+    model_ev_by_fc_id: dict[str, set[str]] = {}
+    event_by_id: dict[str, Event] = {}
+    allowed_raw_parts: set[tuple[str, ...]] = set()
+    disallowed_stripped_texts: set[str] = set()
 
     for ev in session.events:
         ev_content = ev.content
+        transcription = getattr(ev, "output_transcription", None)
+        transcription_text = getattr(transcription, "text", None) if transcription else None
+        if isinstance(transcription_text, str) and transcription_text.strip():
+            disallowed_stripped_texts.add(transcription_text.strip())
+
         if ev_content is None or ev_content.role != "model" or not ev_content.parts:
             continue
         if _has_function_call(ev_content):
+            if ev.id:
+                event_by_id[ev.id] = ev
             for part in ev_content.parts:
                 fc = getattr(part, "function_call", None)
                 fc_id = getattr(fc, "id", None) if fc is not None else None
-                if fc_id:
-                    model_ev_by_fc_id[fc_id] = ev
+                if fc_id and ev.id:
+                    model_ev_by_fc_id.setdefault(fc_id, set()).add(ev.id)
         elif _has_text_part(ev_content):
+            orig_raw = _extract_verbatim_text_parts(ev_content)
+            orig_stripped = _extract_joined_text(ev_content)
             if ev.id in safe_overrides:
                 override_text = safe_overrides[ev.id]
-                pure_text_events.append(
-                    (ev, bool(override_text.strip()), override_text.strip())
-                )
+                override_stripped = override_text.strip()
+                if override_stripped:
+                    allowed_raw_parts.add((override_text,))
+                if orig_stripped and orig_stripped != override_stripped:
+                    disallowed_stripped_texts.add(orig_stripped)
             elif ev.id in trusted_ids:
-                pure_text_events.append(
-                    (ev, True, _extract_joined_text(ev_content))
-                )
+                if orig_stripped:
+                    allowed_raw_parts.add(orig_raw)
             else:
-                pure_text_events.append((ev, False, ""))
+                if orig_stripped:
+                    disallowed_stripped_texts.add(orig_stripped)
 
-    text_cursor = 0
     sanitized_contents: list[types.Content] = []
     for content in contents:
         if content.role != "model" or not content.parts:
@@ -222,13 +244,24 @@ def sanitize_llm_request_contents(
             continue
 
         if has_fc:
-            matched_ev: Event | None = None
+            matched_ev_ids: set[str] = set()
+            has_unmatched_fc = False
+            saw_fc = False
             for part in content.parts:
                 fc = getattr(part, "function_call", None)
-                fc_id = getattr(fc, "id", None) if fc is not None else None
-                if fc_id and fc_id in model_ev_by_fc_id:
-                    matched_ev = model_ev_by_fc_id[fc_id]
-                    break
+                if fc is None:
+                    continue
+                saw_fc = True
+                fc_id = getattr(fc, "id", None)
+                if not fc_id or fc_id not in model_ev_by_fc_id:
+                    has_unmatched_fc = True
+                    continue
+                matched_ev_ids.update(model_ev_by_fc_id[fc_id])
+
+            matched_ev: Event | None = None
+            if saw_fc and not has_unmatched_fc and len(matched_ev_ids) == 1:
+                matched_ev = event_by_id.get(next(iter(matched_ev_ids)))
+
             if matched_ev is not None and matched_ev.id in safe_overrides:
                 replacement = safe_overrides[matched_ev.id]
                 new_parts = _non_text_parts(content)
@@ -240,43 +273,28 @@ def sanitize_llm_request_contents(
             if matched_ev is not None and matched_ev.id in trusted_ids:
                 sanitized_contents.append(content)
                 continue
-            # Default-deny: remove untrusted text while preserving function_call parts.
+            # Default-deny: remove untrusted/ambiguous text while preserving function_call parts.
             kept_parts = _non_text_parts(content)
             if kept_parts:
                 sanitized_contents.append(content.model_copy(update={"parts": kept_parts}))
             continue
 
-        # Pure-text model Content: must match an explicitly trusted or safe-overridden event.
-        content_text = _extract_joined_text(content)
-        matched_entry: tuple[Event, bool, str] | None = None
-        for idx in range(text_cursor, len(pure_text_events)):
-            ev, is_allowed, allowed_text = pure_text_events[idx]
-            original_text = _extract_joined_text(ev.content)
-            if content_text == original_text or (is_allowed and content_text == allowed_text):
-                matched_entry = (ev, is_allowed, allowed_text)
-                text_cursor = idx + 1
-                break
-
-        if matched_entry is None:
-            # Unmatched model text: fail closed.
-            kept_parts = _non_text_parts(content)
-            if kept_parts:
-                sanitized_contents.append(content.model_copy(update={"parts": kept_parts}))
-            continue
-
-        ev, is_allowed, allowed_text = matched_entry
-        if not is_allowed:
-            kept_parts = _non_text_parts(content)
-            if kept_parts:
-                sanitized_contents.append(content.model_copy(update={"parts": kept_parts}))
-            continue
-
-        if ev.id in safe_overrides:
-            new_parts = _non_text_parts(content)
-            new_parts.append(types.Part(text=safe_overrides[ev.id]))
-            sanitized_contents.append(content.model_copy(update={"parts": new_parts}))
-        else:
+        # Pure-text model Content: require exact verbatim match to an allowed event
+        # with no conflicting untrusted/overridden/transcribed event sharing the text.
+        raw_parts = _extract_verbatim_text_parts(content)
+        stripped_text = _extract_joined_text(content)
+        if (
+            stripped_text
+            and raw_parts in allowed_raw_parts
+            and stripped_text not in disallowed_stripped_texts
+        ):
             sanitized_contents.append(content)
+            continue
+
+        # Unmatched, merged, transformed, or ambiguous model text: fail closed.
+        kept_parts = _non_text_parts(content)
+        if kept_parts:
+            sanitized_contents.append(content.model_copy(update={"parts": kept_parts}))
 
     llm_request.contents = sanitized_contents
 

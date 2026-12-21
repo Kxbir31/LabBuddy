@@ -23,6 +23,9 @@ from agents.chat_grounding import validate_chat_response
 from agents.longitudinal_chat_agent import (
     CHAT_APP_NAME,
     ChatAgentConfigurationError,
+    ValidatedReply,
+    aggregate_reply_fragments,
+    extract_event_reply_text,
     run_chat_turn,
 )
 from api.schemas.chat import (
@@ -60,6 +63,70 @@ def _last_user_text_index(events: list[Event]) -> int:
         ):
             return idx
     return -1
+
+
+def _verify_validated_reply_provenance(
+    validated_reply: ValidatedReply | None,
+    raw_reply: str,
+    turn_events: list[Event],
+    existing_overrides: dict[str, str],
+) -> list[str]:
+    """Verify exact 1:1 text provenance between raw_reply and persisted ADK events.
+
+    Returns the exact list of verified event IDs to approve, or an empty list
+    (fail-closed) whenever correspondence is incomplete, mismatched, or ambiguous.
+    """
+    if (
+        validated_reply is None
+        or not validated_reply.provenance_complete
+        or not validated_reply.fragments
+    ):
+        return []
+
+    if validated_reply.text != raw_reply:
+        return []
+
+    reconstructed = aggregate_reply_fragments(validated_reply.fragments)
+    if reconstructed != raw_reply:
+        return []
+
+    events_by_id: dict[str, list[Event]] = {}
+    for ev in turn_events:
+        if ev.id:
+            events_by_id.setdefault(ev.id, []).append(ev)
+
+    seen_fragment_ids: set[str] = set()
+    verified_ids: list[str] = []
+    for fragment in validated_reply.fragments:
+        if not fragment.event_id or fragment.event_id in seen_fragment_ids:
+            return []
+        seen_fragment_ids.add(fragment.event_id)
+
+        if fragment.event_id in existing_overrides:
+            return []
+
+        matches = events_by_id.get(fragment.event_id, [])
+        if len(matches) != 1:
+            return []
+
+        ev = matches[0]
+        if (
+            ev.partial
+            or ev.error_code
+            or not ev.content
+            or ev.content.role != "model"
+            or not ev.content.parts
+            or ev.get_function_calls()
+            or ev.get_function_responses()
+        ):
+            return []
+
+        if extract_event_reply_text(ev) != fragment.text:
+            return []
+
+        verified_ids.append(ev.id)
+
+    return verified_ids
 
 
 def _extract_messages(session: Session) -> list[ChatMessageItem]:
@@ -237,7 +304,7 @@ class LongitudinalChatService:
         if session is None:
             raise ResourceNotFoundError(f"Chat session '{session_id}' not found.")
 
-        final_model_event_ids: list[str] = []
+        validated_reply_sink: list[ValidatedReply] = []
         try:
             raw_reply, tool_trace = await asyncio.wait_for(
                 run_chat_turn(
@@ -249,7 +316,7 @@ class LongitudinalChatService:
                     user_message=cleaned,
                     settings=self.ai_settings,
                     agent_builder=self.agent_builder,
-                    final_model_event_ids=final_model_event_ids,
+                    validated_reply_sink=validated_reply_sink,
                 ),
                 timeout=self.timeout_seconds,
             )
@@ -314,18 +381,21 @@ class LongitudinalChatService:
         ]
 
         if grounding.status == "VALID":
-            validated_id_set = set(final_model_event_ids)
-            approved_in_turn = [
-                ev.id
-                for ev in turn_model_text_events
-                if ev.id in validated_id_set
-            ]
+            existing_trusted = get_trusted_model_event_ids(refreshed.state)
+            existing_overrides = get_safe_overrides(refreshed.state)
+            validated_reply = (
+                validated_reply_sink[0] if len(validated_reply_sink) == 1 else None
+            )
+            approved_in_turn = _verify_validated_reply_provenance(
+                validated_reply,
+                raw_reply,
+                turn_events,
+                existing_overrides,
+            )
             if not approved_in_turn:
                 raise ProcessingError(
                     "Unable to verify approved assistant response. Please retry your message."
                 )
-            existing_trusted = get_trusted_model_event_ids(refreshed.state)
-            existing_overrides = get_safe_overrides(refreshed.state)
             new_trusted = sorted(
                 (existing_trusted | set(approved_in_turn)) - set(existing_overrides.keys())
             )
@@ -354,9 +424,20 @@ class LongitudinalChatService:
         else:
             if turn_model_text_events:
                 overrides = dict(get_safe_overrides(refreshed.state))
-                for earlier_ev in turn_model_text_events[:-1]:
-                    overrides[earlier_ev.id] = ""
-                overrides[turn_model_text_events[-1].id] = grounding.safe_response
+                pure_text_turn_events = [
+                    ev
+                    for ev in turn_model_text_events
+                    if not ev.get_function_calls() and not ev.get_function_responses()
+                ]
+                target_override_ev = (
+                    pure_text_turn_events[-1]
+                    if pure_text_turn_events
+                    else turn_model_text_events[-1]
+                )
+                for ev in turn_model_text_events:
+                    overrides[ev.id] = (
+                        grounding.safe_response if ev.id == target_override_ev.id else ""
+                    )
                 turn_ids = {ev.id for ev in turn_model_text_events}
                 remaining_trusted = sorted(
                     get_trusted_model_event_ids(refreshed.state) - turn_ids
