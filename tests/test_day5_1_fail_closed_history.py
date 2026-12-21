@@ -629,6 +629,7 @@ class _MultiEventTurnAgent(BaseAgent):
                     invocation_id=ctx.invocation_id,
                     author=self.name,
                     content=types.Content(role="model", parts=parts),
+                    long_running_tool_ids=spec.get("long_running_tool_ids"),
                 )
                 result = tool_map[tname](**targs)
                 yield Event(
@@ -654,6 +655,8 @@ class _MultiEventTurnAgent(BaseAgent):
                     ),
                     partial=spec.get("partial", False),
                     error_code=spec.get("error_code"),
+                    interrupted=spec.get("interrupted", False),
+                    long_running_tool_ids=spec.get("long_running_tool_ids"),
                     actions=EventActions(
                         skip_summarization=spec.get("skip_summarization", False)
                     ),
@@ -1402,3 +1405,364 @@ def test_day5_2_mismatched_or_incomplete_provenance_fails_closed(
     assert raw is not None
     assert get_trusted_model_event_ids(raw.state) == set()
     asyncio.run(ss.close())
+
+
+# ---------------------------------------------------------------------------
+# Day 5.3 regression tests — ADK internal event classification hardening
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("label", "event_flags", "internal_text"),
+    [
+        ("skip_summarization", {"skip_summarization": True}, "INTERNAL_SKIP_999.9 g/dL"),
+        (
+            "long_running_tool_ids",
+            {"long_running_tool_ids": {"lr_only_1"}},
+            "INTERNAL_LR_888.8 g/dL",
+        ),
+        (
+            "both_flags",
+            {"skip_summarization": True, "long_running_tool_ids": {"lr_both_1"}},
+            "INTERNAL_BOTH_777.7 g/dL",
+        ),
+    ],
+)
+def test_day5_3_internal_events_alone_never_enter_validated_reply_or_trust(
+    tmp_path: Path,
+    label: str,
+    event_flags: dict[str, Any],
+    internal_text: str,
+) -> None:
+    """Tests A, B, G: skip_summarization, long_running_tool_ids, and both are rejected."""
+    from agents.longitudinal_chat_agent import run_chat_turn
+    from memory.query_service import LongitudinalQueryService
+
+    repo = ReportRepository(tmp_path / f"c53_{label}.db")
+    _seed_hb_user(repo, "u1")
+    chat_db = tmp_path / f"s53_{label}.db"
+    ss = SqliteSessionService(str(chat_db))
+    llm = _RecordingLlm(
+        script=[
+            _fc_response(f"fc_53_after_{label}"),
+            _text_response("On 2026-02-01 your Hemoglobin was 15.0 g/dL."),
+        ]
+    )
+
+    internal_agent = _MultiEventTurnAgent(
+        llm=llm,
+        events_per_turn=[
+            [{"kind": "model_text", "text": internal_text, **event_flags}],
+        ],
+    )
+    sess = asyncio.run(ss.create_session(app_name=CHAT_APP_NAME, user_id="u1"))
+
+    # 1) Direct Runner execution via run_chat_turn proves ValidatedReply & ReplyFragment are empty.
+    sink: list[ValidatedReply] = []
+    reply_text, _ = asyncio.run(
+        run_chat_turn(
+            repository=repo,
+            query_service=LongitudinalQueryService(repo),
+            session_service=ss,
+            user_id="u1",
+            session_id=sess.id,
+            user_message="Check hemoglobin.",
+            settings=Settings(_env_file=None, groq_api_key="test-key"),
+            agent_builder=lambda *, tools: internal_agent,
+            validated_reply_sink=sink,
+        )
+    )
+    assert reply_text == ""
+    assert len(sink) == 1
+    assert sink[0].fragments == ()
+    assert sink[0].source_event_ids == ()
+    assert sink[0].text == ""
+
+    raw_after_run = asyncio.run(
+        ss.get_session(app_name=CHAT_APP_NAME, user_id="u1", session_id=sess.id)
+    )
+    assert raw_after_run is not None
+    internal_ev = next(
+        ev
+        for ev in raw_after_run.events
+        if ev.content and any(internal_text in (p.text or "") for p in ev.content.parts or [])
+    )
+    # ADK still reports is_final_response() == True, yet Day 5.3 refuses to approve it.
+    assert internal_ev.is_final_response() is True
+    assert get_trusted_model_event_ids(raw_after_run.state) == set()
+
+    # 2) Restart & verify next LLM request never receives the internal text.
+    asyncio.run(ss.close())
+    restarted_ss = SqliteSessionService(str(chat_db))
+    restarted_svc = _make_svc(repo, restarted_ss, llm)
+    res = asyncio.run(restarted_svc.send_message("u1", sess.id, "Latest hemoglobin?"))
+    assert res.grounding_status == "VALID"
+    next_req_blob = _all_text(llm.captured_requests[0])
+    assert internal_text not in next_req_blob
+    assert "999.9" not in next_req_blob
+    assert "888.8" not in next_req_blob
+    assert "777.7" not in next_req_blob
+
+    raw_final = asyncio.run(
+        restarted_ss.get_session(app_name=CHAT_APP_NAME, user_id="u1", session_id=sess.id)
+    )
+    assert raw_final is not None
+    assert internal_ev.id not in get_trusted_model_event_ids(raw_final.state)
+    asyncio.run(restarted_ss.close())
+
+
+def test_day5_3_internal_events_followed_by_normal_final_response_and_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tests C, D, E, G, H: internal events excluded while normal final response is approved."""
+    import services.application.chat_service as chat_mod
+
+    repo = ReportRepository(tmp_path / "c53_seq.db")
+    _seed_hb_user(repo, "u1")
+    chat_db = tmp_path / "s53_seq.db"
+    ss = SqliteSessionService(str(chat_db))
+    llm = _RecordingLlm(
+        script=[
+            _fc_response("fc_53_seq_t2"),
+            _text_response("On 2026-02-01 your Hemoglobin was 15.0 g/dL."),
+        ]
+    )
+
+    seq_agent = _MultiEventTurnAgent(
+        llm=llm,
+        events_per_turn=[
+            [
+                {
+                    "kind": "tool_call",
+                    "id": "fc_53_seq_t1",
+                    "name": "get_parameter_history",
+                    "args": {"parameter_id": "CBC_HEMOGLOBIN"},
+                },
+                {
+                    "kind": "model_text",
+                    "text": "INTERNAL_SKIP_999.9 g/dL",
+                    "skip_summarization": True,
+                },
+                {
+                    "kind": "model_text",
+                    "text": "INTERNAL_LR_888.8 g/dL",
+                    "long_running_tool_ids": {"lr_seq_1"},
+                },
+                {
+                    "kind": "model_text",
+                    "text": "INTERNAL_BOTH_777.7 g/dL",
+                    "skip_summarization": True,
+                    "long_running_tool_ids": {"lr_seq_2"},
+                },
+                {
+                    "kind": "model_text",
+                    "text": "On 2026-02-01 your Hemoglobin was 15.0 g/dL.",
+                },
+            ]
+        ],
+    )
+
+    captured_sinks: list[ValidatedReply] = []
+    orig_run = chat_mod.run_chat_turn
+
+    async def _spy_run(**kwargs: Any) -> tuple[str, list[dict[str, Any]]]:
+        reply, trace = await orig_run(**kwargs)
+        sink = kwargs.get("validated_reply_sink")
+        if sink:
+            captured_sinks.extend(sink)
+        return reply, trace
+
+    monkeypatch.setattr(chat_mod, "run_chat_turn", _spy_run)
+
+    use_seq = {"enabled": True}
+
+    def _builder(*, tools: list[Any]) -> BaseAgent:
+        if use_seq["enabled"]:
+            seq_agent.tools = tools
+            return seq_agent
+        return LlmAgent(
+            name="labbuddy_longitudinal_assistant",
+            model=llm,
+            instruction="Test instruction",
+            tools=tools,
+        )
+
+    svc = LongitudinalChatService(
+        repository=repo,
+        session_service=ss,
+        ai_settings=Settings(_env_file=None, groq_api_key="test-key"),
+        agent_builder=_builder,
+    )
+    sess = asyncio.run(svc.create_session("u1"))
+
+    t1 = asyncio.run(svc.send_message("u1", sess.session_id, "Latest hemoglobin?"))
+    assert t1.grounding_status == "VALID"
+    assert t1.reply == "On 2026-02-01 your Hemoglobin was 15.0 g/dL."
+
+    raw_t1 = asyncio.run(
+        ss.get_session(app_name=CHAT_APP_NAME, user_id="u1", session_id=sess.session_id)
+    )
+    assert raw_t1 is not None
+    normal_ev = next(
+        ev
+        for ev in raw_t1.events
+        if ev.content and any("15.0 g/dL" in (p.text or "") for p in ev.content.parts or [])
+    )
+    internal_ids = {
+        ev.id
+        for ev in raw_t1.events
+        if ev.content
+        and any(
+            marker in (p.text or "")
+            for p in ev.content.parts or []
+            for marker in ("INTERNAL_SKIP_", "INTERNAL_LR_", "INTERNAL_BOTH_")
+        )
+    }
+    assert len(internal_ids) == 3
+
+    # Exact ValidatedReply provenance contains ONLY the ordinary final model event.
+    assert len(captured_sinks) == 1
+    assert captured_sinks[0].source_event_ids == (normal_ev.id,)
+    assert [f.event_id for f in captured_sinks[0].fragments] == [normal_ev.id]
+    assert captured_sinks[0].text == "On 2026-02-01 your Hemoglobin was 15.0 g/dL."
+
+    trusted_t1 = get_trusted_model_event_ids(raw_t1.state)
+    assert trusted_t1 == {normal_ev.id}
+    assert trusted_t1.isdisjoint(internal_ids)
+
+    # Restart persistence (Test E): fresh SqliteSessionService excludes all internal events.
+    asyncio.run(ss.close())
+    use_seq["enabled"] = False
+    restarted_ss = SqliteSessionService(str(chat_db))
+    restarted_svc = LongitudinalChatService(
+        repository=repo,
+        session_service=restarted_ss,
+        ai_settings=Settings(_env_file=None, groq_api_key="test-key"),
+        agent_builder=_builder,
+    )
+    t2 = asyncio.run(restarted_svc.send_message("u1", sess.session_id, "Confirm Hb."))
+    assert t2.grounding_status == "VALID"
+    t2_req_text = _all_text(llm.captured_requests[0])
+    assert "15.0 g/dL" in t2_req_text
+    for leaked in ("INTERNAL_SKIP_", "INTERNAL_LR_", "INTERNAL_BOTH_", "999.9", "888.8", "777.7"):
+        assert leaked not in t2_req_text
+    asyncio.run(restarted_ss.close())
+
+
+def test_day5_3_long_running_tool_execution_preserved_without_trusting_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Test F: long_running_tool_ids model text stays untrusted while tool FC/FR remain intact."""
+    import services.application.chat_service as chat_mod
+
+    repo = ReportRepository(tmp_path / "c53_lr_tool.db")
+    _seed_hb_user(repo, "u1")
+    chat_db = tmp_path / "s53_lr_tool.db"
+    ss = SqliteSessionService(str(chat_db))
+    llm = _RecordingLlm(
+        script=[
+            _fc_response("fc_53_lr_next"),
+            _text_response("On 2026-02-01 your Hemoglobin was 15.0 g/dL."),
+        ]
+    )
+
+    lr_agent = _MultiEventTurnAgent(
+        llm=llm,
+        events_per_turn=[
+            [
+                {
+                    "kind": "tool_call",
+                    "id": "fc_lr_keep",
+                    "name": "get_parameter_history",
+                    "args": {"parameter_id": "CBC_HEMOGLOBIN"},
+                    "preamble": "INTERNAL_LR_PREAMBLE_666.6 g/dL",
+                    "long_running_tool_ids": {"fc_lr_keep"},
+                },
+                {
+                    "kind": "model_text",
+                    "text": "On 2026-02-01 your Hemoglobin was 15.0 g/dL.",
+                },
+            ]
+        ],
+    )
+
+    captured_sinks: list[ValidatedReply] = []
+    orig_run = chat_mod.run_chat_turn
+
+    async def _spy_run(**kwargs: Any) -> tuple[str, list[dict[str, Any]]]:
+        reply, trace = await orig_run(**kwargs)
+        sink = kwargs.get("validated_reply_sink")
+        if sink:
+            captured_sinks.extend(sink)
+        return reply, trace
+
+    monkeypatch.setattr(chat_mod, "run_chat_turn", _spy_run)
+    use_lr = {"enabled": True}
+
+    def _builder(*, tools: list[Any]) -> BaseAgent:
+        if use_lr["enabled"]:
+            lr_agent.tools = tools
+            return lr_agent
+        return LlmAgent(
+            name="labbuddy_longitudinal_assistant",
+            model=llm,
+            instruction="Test instruction",
+            tools=tools,
+        )
+
+    svc = LongitudinalChatService(
+        repository=repo,
+        session_service=ss,
+        ai_settings=Settings(_env_file=None, groq_api_key="test-key"),
+        agent_builder=_builder,
+    )
+    sess = asyncio.run(svc.create_session("u1"))
+
+    t1 = asyncio.run(svc.send_message("u1", sess.session_id, "Latest hemoglobin?"))
+    assert t1.grounding_status == "VALID"
+
+    raw_t1 = asyncio.run(
+        ss.get_session(app_name=CHAT_APP_NAME, user_id="u1", session_id=sess.session_id)
+    )
+    assert raw_t1 is not None
+    lr_ev = next(
+        ev for ev in raw_t1.events if ev.long_running_tool_ids == {"fc_lr_keep"}
+    )
+    normal_ev = next(
+        ev
+        for ev in raw_t1.events
+        if ev.content and any("15.0 g/dL" in (p.text or "") for p in ev.content.parts or [])
+    )
+    assert lr_ev.is_final_response() is True
+    assert captured_sinks[0].source_event_ids == (normal_ev.id,)
+    assert get_trusted_model_event_ids(raw_t1.state) == {normal_ev.id}
+    assert lr_ev.id not in get_trusted_model_event_ids(raw_t1.state)
+
+    # Restart and verify tool call, tool response, and approved text survive while preamble is stripped.
+    asyncio.run(ss.close())
+    use_lr["enabled"] = False
+    restarted_ss = SqliteSessionService(str(chat_db))
+    restarted_svc = LongitudinalChatService(
+        repository=repo,
+        session_service=restarted_ss,
+        ai_settings=Settings(_env_file=None, groq_api_key="test-key"),
+        agent_builder=_builder,
+    )
+    t2 = asyncio.run(restarted_svc.send_message("u1", sess.session_id, "Repeat Hb."))
+    assert t2.grounding_status == "VALID"
+    t2_req = llm.captured_requests[0]
+    t2_blob = _all_text(t2_req)
+    assert "INTERNAL_LR_PREAMBLE" not in t2_blob
+    assert "666.6" not in t2_blob
+    assert "15.0 g/dL" in t2_blob
+    assert any(
+        "function_call" in p and p["function_call"]["id"] == "fc_lr_keep"
+        for m in t2_req
+        for p in m["parts"]
+    )
+    assert any(
+        "function_response" in p and p["function_response"]["id"] == "fc_lr_keep"
+        for m in t2_req
+        for p in m["parts"]
+    )
+    asyncio.run(restarted_ss.close())
