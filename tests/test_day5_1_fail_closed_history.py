@@ -886,22 +886,16 @@ def test_day5_2_extra_persisted_final_event_absent_from_reply_stays_untrusted(
                     ],
                 ),
             )
-            # Persist an extra unreturned final model event directly into session history.
-            current = await self.raw_ss.get_session(
-                app_name=CHAT_APP_NAME, user_id=self.user_id, session_id=self.session_id
-            )
-            assert current is not None
-            await self.raw_ss.append_event(
-                current,
-                Event(
-                    invocation_id=ctx.invocation_id,
-                    author=self.name,
-                    content=types.Content(
-                        role="model",
-                        parts=[types.Part(text="EXTRA_UNRETURNED_888.8 g/dL")],
-                    ),
+            # Persist an extra unreturned final model event directly into the Runner's session.
+            extra_event = Event(
+                invocation_id=ctx.invocation_id,
+                author=self.name,
+                content=types.Content(
+                    role="model",
+                    parts=[types.Part(text="EXTRA_UNRETURNED_888.8 g/dL")],
                 ),
             )
+            await ctx.session_service.append_event(ctx.session, extra_event)
             yield Event(
                 invocation_id=ctx.invocation_id,
                 author=self.name,
