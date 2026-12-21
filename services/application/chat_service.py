@@ -26,6 +26,7 @@ from agents.longitudinal_chat_agent import (
     ValidatedReply,
     aggregate_reply_fragments,
     extract_event_reply_text,
+    is_pure_final_model_text_event,
     run_chat_turn,
 )
 from api.schemas.chat import (
@@ -110,15 +111,7 @@ def _verify_validated_reply_provenance(
             return []
 
         ev = matches[0]
-        if (
-            ev.partial
-            or ev.error_code
-            or not ev.content
-            or ev.content.role != "model"
-            or not ev.content.parts
-            or ev.get_function_calls()
-            or ev.get_function_responses()
-        ):
+        if not is_pure_final_model_text_event(ev):
             return []
 
         if extract_event_reply_text(ev) != fragment.text:

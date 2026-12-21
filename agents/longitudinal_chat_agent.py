@@ -114,17 +114,47 @@ def aggregate_reply_fragments(fragments: Sequence[ReplyFragment]) -> str:
 
 
 def is_pure_final_model_text_event(event: Event) -> bool:
-    """Return True only for non-partial, error-free model text final events."""
-    return bool(
-        event.is_final_response()
-        and not event.partial
-        and not event.error_code
-        and event.content
-        and event.content.role == "model"
-        and event.content.parts
-        and not event.get_function_calls()
-        and not event.get_function_responses()
-    )
+    """Return True only for ordinary user-facing final model text events.
+
+    Explicitly rejects ADK internal/control-flow events that may still return
+    True from `Event.is_final_response()` (such as `skip_summarization`,
+    `long_running_tool_ids`, and `error_code`), as well as events missing an
+    event ID, non-model content, tool payloads, or non-whitespace text.
+    """
+    if not event.id or not event.id.strip():
+        return False
+    if event.partial or event.error_code or event.interrupted:
+        return False
+    if event.long_running_tool_ids:
+        return False
+    if event.author in {"user", "system"}:
+        return False
+
+    actions = event.actions
+    if (
+        actions.skip_summarization
+        or actions.compaction is not None
+        or actions.rewind_before_invocation_id
+        or actions.requested_auth_configs
+        or actions.requested_tool_confirmations
+        or actions.end_of_agent
+        or actions.transfer_to_agent
+        or actions.escalate
+    ):
+        return False
+
+    content = event.content
+    if content is None or content.role != "model" or not content.parts:
+        return False
+    if (
+        event.get_function_calls()
+        or event.get_function_responses()
+        or event.has_trailing_code_execution_result()
+    ):
+        return False
+    if not extract_event_text_parts(event):
+        return False
+    return bool(event.is_final_response())
 
 
 def resolve_groq_api_key(settings: Settings) -> str:
