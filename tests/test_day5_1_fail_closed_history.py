@@ -658,7 +658,9 @@ class _MultiEventTurnAgent(BaseAgent):
                     interrupted=spec.get("interrupted", False),
                     long_running_tool_ids=spec.get("long_running_tool_ids"),
                     actions=EventActions(
-                        skip_summarization=spec.get("skip_summarization", False)
+                        skip_summarization=spec.get("skip_summarization", False),
+                        agent_state=spec.get("agent_state"),
+                        state_delta=spec.get("state_delta", {}),
                     ),
                 )
             elif kind == "llm_call":
@@ -1765,4 +1767,374 @@ def test_day5_3_long_running_tool_execution_preserved_without_trusting_text(
         for m in t2_req
         for p in m["parts"]
     )
+    asyncio.run(restarted_ss.close())
+
+
+# ---------------------------------------------------------------------------
+# Day 5.3.1 regression tests — ADK actions.agent_state trust hardening
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("label", "agent_state_val", "internal_text"),
+    [
+        ("nonempty_agent_state", {"checkpoint": "step_1"}, "AGENT_STATE_999.9 g/dL"),
+        ("empty_dict_agent_state", {}, "EMPTY_AGENT_STATE_888.8 g/dL"),
+    ],
+)
+def test_day5_3_1_agent_state_event_rejected_and_excluded_after_restart(
+    tmp_path: Path,
+    label: str,
+    agent_state_val: dict[str, Any],
+    internal_text: str,
+) -> None:
+    """Tests A & E: agent_state (non-empty or {}) never enters ValidatedReply, trust, or next LLM prompt."""
+    from agents.longitudinal_chat_agent import run_chat_turn
+    from memory.query_service import LongitudinalQueryService
+
+    repo = ReportRepository(tmp_path / f"c531_{label}.db")
+    _seed_hb_user(repo, "u1")
+    chat_db = tmp_path / f"s531_{label}.db"
+    ss = SqliteSessionService(str(chat_db))
+    llm = _RecordingLlm(
+        script=[
+            _fc_response(f"fc_531_{label}"),
+            _text_response("On 2026-02-01 your Hemoglobin was 15.0 g/dL."),
+        ]
+    )
+    agent_state_agent = _MultiEventTurnAgent(
+        llm=llm,
+        events_per_turn=[
+            [{"kind": "model_text", "text": internal_text, "agent_state": agent_state_val}]
+        ],
+    )
+    sess = asyncio.run(ss.create_session(app_name=CHAT_APP_NAME, user_id="u1"))
+
+    sink: list[ValidatedReply] = []
+    reply_text, _ = asyncio.run(
+        run_chat_turn(
+            repository=repo,
+            query_service=LongitudinalQueryService(repo),
+            session_service=ss,
+            user_id="u1",
+            session_id=sess.id,
+            user_message="Latest hemoglobin?",
+            settings=Settings(_env_file=None, groq_api_key="test-key"),
+            agent_builder=lambda *, tools: agent_state_agent,
+            validated_reply_sink=sink,
+        )
+    )
+    assert reply_text == ""
+    assert len(sink) == 1
+    assert sink[0].fragments == ()
+    assert sink[0].text == ""
+    assert sink[0].source_event_ids == ()
+
+    raw = asyncio.run(ss.get_session(app_name=CHAT_APP_NAME, user_id="u1", session_id=sess.id))
+    assert raw is not None
+    as_ev = next(
+        ev
+        for ev in raw.events
+        if ev.content and any(internal_text in (p.text or "") for p in ev.content.parts or [])
+    )
+    assert as_ev.is_final_response() is True
+    assert as_ev.actions.agent_state == agent_state_val
+    assert get_trusted_model_event_ids(raw.state) == set()
+
+    # Restart persistence (Test E): fresh SqliteSessionService excludes agent_state text from LLM prompt.
+    asyncio.run(ss.close())
+    restarted_ss = SqliteSessionService(str(chat_db))
+    restarted_svc = _make_svc(repo, restarted_ss, llm)
+    res = asyncio.run(restarted_svc.send_message("u1", sess.id, "Check hemoglobin."))
+    assert res.grounding_status == "VALID"
+    next_blob = _all_text(llm.captured_requests[0])
+    assert internal_text not in next_blob
+    assert "999.9" not in next_blob
+    assert "888.8" not in next_blob
+    asyncio.run(restarted_ss.close())
+
+
+def test_day5_3_1_pretrusted_agent_state_event_suppressed_by_sanitizer_and_plugin(
+    tmp_path: Path,
+) -> None:
+    """Test B & E: stale trusted_model_event_ids cannot override agent_state exclusion."""
+    chat_db = tmp_path / "s531_pretrusted.db"
+    ss = SqliteSessionService(str(chat_db))
+
+    async def _seed() -> tuple[str, str, str]:
+        s = await ss.create_session(app_name=CHAT_APP_NAME, user_id="u1")
+        await ss.append_event(
+            s,
+            Event(
+                author="user",
+                content=types.Content(role="user", parts=[types.Part(text="Initial Q")]),
+            ),
+        )
+        ev_as = await ss.append_event(
+            s,
+            Event(
+                author="labbuddy_longitudinal_assistant",
+                content=types.Content(
+                    role="model",
+                    parts=[types.Part(text="STALE_TRUSTED_AGENT_STATE_777.7 g/dL")],
+                ),
+                actions=EventActions(agent_state={"cursor": "wf_step_2"}),
+            ),
+        )
+        ev_as_mixed = await ss.append_event(
+            s,
+            Event(
+                author="labbuddy_longitudinal_assistant",
+                content=types.Content(
+                    role="model",
+                    parts=[
+                        types.Part(text="STALE_TRUSTED_AS_MIXED_666.6 g/dL"),
+                        types.Part(
+                            function_call=types.FunctionCall(
+                                id="fc_as_keep", name="noop_tool", args={}
+                            )
+                        ),
+                    ],
+                ),
+                actions=EventActions(agent_state={}),
+            ),
+        )
+        await ss.append_event(
+            s,
+            Event(
+                author="labbuddy_longitudinal_assistant",
+                content=types.Content(
+                    role="user",
+                    parts=[
+                        types.Part(
+                            function_response=types.FunctionResponse(
+                                id="fc_as_keep", name="noop_tool", response={"ok": True}
+                            )
+                        )
+                    ],
+                ),
+            ),
+        )
+        # Deliberately insert both agent_state event IDs into trusted_model_event_ids.
+        await ss.append_event(
+            s,
+            Event(
+                author="system",
+                actions=EventActions(
+                    state_delta={
+                        TRUSTED_MODEL_EVENT_IDS_KEY: [ev_as.id, ev_as_mixed.id]
+                    }
+                ),
+            ),
+        )
+        return s.id, ev_as.id, ev_as_mixed.id
+
+    session_id, ev_as_id, ev_as_mixed_id = asyncio.run(_seed())
+
+    async def _verify_both_paths(active_ss: SqliteSessionService) -> None:
+        # 1) SanitizedSessionService strips text while preserving actions.agent_state and FC part.
+        san_ss = SanitizedSessionService(active_ss)
+        san_session = await san_ss.get_session(
+            app_name=CHAT_APP_NAME, user_id="u1", session_id=session_id
+        )
+        assert san_session is not None
+        san_as = next(ev for ev in san_session.events if ev.id == ev_as_id)
+        assert san_as.content is None
+        assert san_as.actions.agent_state == {"cursor": "wf_step_2"}
+        san_mixed = next(ev for ev in san_session.events if ev.id == ev_as_mixed_id)
+        assert san_mixed.actions.agent_state == {}
+        assert san_mixed.content is not None
+        assert not any(getattr(p, "text", None) for p in san_mixed.content.parts or [])
+        assert any(
+            getattr(p, "function_call", None) and p.function_call.id == "fc_as_keep"
+            for p in san_mixed.content.parts or []
+        )
+
+        # 2) Runner via SanitizedSessionService + FailClosedHistoryPlugin excludes both texts.
+        llm_san = _RecordingLlm(script=[_text_response("ok")])
+        runner_san = Runner(
+            agent=LlmAgent(
+                name="labbuddy_longitudinal_assistant",
+                model=llm_san,
+                instruction="Test",
+                tools=[],
+            ),
+            app_name=CHAT_APP_NAME,
+            session_service=san_ss,
+            plugins=[FailClosedHistoryPlugin()],
+        )
+        async for _ in runner_san.run_async(
+            user_id="u1",
+            session_id=session_id,
+            new_message=types.Content(role="user", parts=[types.Part(text="Follow-up")]),
+        ):
+            pass
+        san_req = llm_san.captured_requests[0]
+        san_blob = _all_text(san_req)
+        assert "STALE_TRUSTED_AGENT_STATE_777.7" not in san_blob
+        assert "STALE_TRUSTED_AS_MIXED_666.6" not in san_blob
+        assert any(
+            "function_call" in p and p["function_call"]["id"] == "fc_as_keep"
+            for m in san_req
+            for p in m["parts"]
+        )
+
+        # 3) Runner directly against RAW session service (plugin-only) ALSO excludes both texts.
+        llm_raw = _RecordingLlm(script=[_text_response("ok")])
+        runner_raw = Runner(
+            agent=LlmAgent(
+                name="labbuddy_longitudinal_assistant",
+                model=llm_raw,
+                instruction="Test",
+                tools=[],
+            ),
+            app_name=CHAT_APP_NAME,
+            session_service=active_ss,
+            plugins=[FailClosedHistoryPlugin()],
+        )
+        async for _ in runner_raw.run_async(
+            user_id="u1",
+            session_id=session_id,
+            new_message=types.Content(role="user", parts=[types.Part(text="Follow-up raw")]),
+        ):
+            pass
+        raw_req = llm_raw.captured_requests[0]
+        raw_blob = _all_text(raw_req)
+        assert "STALE_TRUSTED_AGENT_STATE_777.7" not in raw_blob
+        assert "STALE_TRUSTED_AS_MIXED_666.6" not in raw_blob
+        assert any(
+            "function_call" in p and p["function_call"]["id"] == "fc_as_keep"
+            for m in raw_req
+            for p in m["parts"]
+        )
+
+    asyncio.run(_verify_both_paths(ss))
+    asyncio.run(ss.close())
+
+    # Restart verification (Test E) with fresh SqliteSessionService.
+    restarted_ss = SqliteSessionService(str(chat_db))
+    asyncio.run(_verify_both_paths(restarted_ss))
+    asyncio.run(restarted_ss.close())
+
+
+def test_day5_3_1_ordinary_final_and_benign_state_delta_remain_trusted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tests C, D, E: normal final response and harmless state_delta remain eligible and trusted."""
+    import services.application.chat_service as chat_mod
+
+    repo = ReportRepository(tmp_path / "c531_ok.db")
+    _seed_hb_user(repo, "u1")
+    chat_db = tmp_path / "s531_ok.db"
+    ss = SqliteSessionService(str(chat_db))
+    llm = _RecordingLlm(
+        script=[
+            _fc_response("fc_531_ok_t3"),
+            _text_response("On 2026-02-01 your Hemoglobin was 15.0 g/dL."),
+        ]
+    )
+
+    ok_agent = _MultiEventTurnAgent(
+        llm=llm,
+        events_per_turn=[
+            [
+                {
+                    "kind": "tool_call",
+                    "id": "fc_531_ok_t1",
+                    "name": "get_parameter_history",
+                    "args": {"parameter_id": "CBC_HEMOGLOBIN"},
+                },
+                {
+                    "kind": "model_text",
+                    "text": "On 2026-02-01 your Hemoglobin was 15.0 g/dL.",
+                },
+            ],
+            [
+                {
+                    "kind": "tool_call",
+                    "id": "fc_531_ok_t2",
+                    "name": "get_parameter_history",
+                    "args": {"parameter_id": "CBC_HEMOGLOBIN"},
+                },
+                {
+                    "kind": "model_text",
+                    "text": "On 2026-01-01 your Hemoglobin was 12.0 g/dL (LOW).",
+                    "state_delta": {"benign_metadata": "ok"},
+                },
+            ],
+        ],
+    )
+
+    captured_sinks: list[ValidatedReply] = []
+    orig_run = chat_mod.run_chat_turn
+
+    async def _spy_run(**kwargs: Any) -> tuple[str, list[dict[str, Any]]]:
+        reply, trace = await orig_run(**kwargs)
+        sink = kwargs.get("validated_reply_sink")
+        if sink:
+            captured_sinks.extend(sink)
+        return reply, trace
+
+    monkeypatch.setattr(chat_mod, "run_chat_turn", _spy_run)
+    use_scripted = {"enabled": True}
+
+    def _builder(*, tools: list[Any]) -> BaseAgent:
+        if use_scripted["enabled"]:
+            ok_agent.tools = tools
+            return ok_agent
+        return LlmAgent(
+            name="labbuddy_longitudinal_assistant",
+            model=llm,
+            instruction="Test instruction",
+            tools=tools,
+        )
+
+    svc = LongitudinalChatService(
+        repository=repo,
+        session_service=ss,
+        ai_settings=Settings(_env_file=None, groq_api_key="test-key"),
+        agent_builder=_builder,
+    )
+    sess = asyncio.run(svc.create_session("u1"))
+
+    t1 = asyncio.run(svc.send_message("u1", sess.session_id, "Latest Hb?"))
+    assert t1.grounding_status == "VALID"
+    t2 = asyncio.run(svc.send_message("u1", sess.session_id, "Previous Hb?"))
+    assert t2.grounding_status == "VALID"
+
+    raw = asyncio.run(
+        ss.get_session(app_name=CHAT_APP_NAME, user_id="u1", session_id=sess.session_id)
+    )
+    assert raw is not None
+    ev_normal = next(
+        ev
+        for ev in raw.events
+        if ev.content and any("15.0 g/dL" in (p.text or "") for p in ev.content.parts or [])
+    )
+    ev_delta = next(
+        ev
+        for ev in raw.events
+        if ev.content and any("12.0 g/dL (LOW)" in (p.text or "") for p in ev.content.parts or [])
+    )
+    assert ev_delta.actions.agent_state is None
+    assert ev_delta.actions.state_delta == {"benign_metadata": "ok"}
+    assert get_trusted_model_event_ids(raw.state) == {ev_normal.id, ev_delta.id}
+    assert captured_sinks[0].source_event_ids == (ev_normal.id,)
+    assert captured_sinks[1].source_event_ids == (ev_delta.id,)
+
+    # Restart and verify both approved texts reach the next LLM request.
+    asyncio.run(ss.close())
+    use_scripted["enabled"] = False
+    restarted_ss = SqliteSessionService(str(chat_db))
+    restarted_svc = LongitudinalChatService(
+        repository=repo,
+        session_service=restarted_ss,
+        ai_settings=Settings(_env_file=None, groq_api_key="test-key"),
+        agent_builder=_builder,
+    )
+    t3 = asyncio.run(restarted_svc.send_message("u1", sess.session_id, "Summarize Hb."))
+    assert t3.grounding_status == "VALID"
+    t3_blob = _all_text(llm.captured_requests[0])
+    assert "On 2026-02-01 your Hemoglobin was 15.0 g/dL." in t3_blob
+    assert "On 2026-01-01 your Hemoglobin was 12.0 g/dL (LOW)." in t3_blob
     asyncio.run(restarted_ss.close())

@@ -14,7 +14,11 @@ from google.adk.runners import Runner
 from google.adk.sessions import BaseSessionService
 from google.genai import types
 
-from agents.adk_sessions import FailClosedHistoryPlugin, SanitizedSessionService
+from agents.adk_sessions import (
+    FailClosedHistoryPlugin,
+    SanitizedSessionService,
+    has_workflow_agent_state,
+)
 from agents.llm_reliability import ReliableGroqLlm
 from agents.longitudinal_tools import build_longitudinal_tools
 from config.settings import Settings, get_settings
@@ -133,6 +137,7 @@ def is_pure_final_model_text_event(event: Event) -> bool:
     actions = event.actions
     if (
         actions.skip_summarization
+        or has_workflow_agent_state(event)
         or actions.compaction is not None
         or actions.rewind_before_invocation_id
         or actions.requested_auth_configs

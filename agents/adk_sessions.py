@@ -103,6 +103,12 @@ def _non_text_parts(content: types.Content) -> list[types.Part]:
     ]
 
 
+def has_workflow_agent_state(event: Event) -> bool:
+    """Return True when an event carries ADK workflow checkpoint/resume state."""
+    actions = getattr(event, "actions", None)
+    return actions is not None and getattr(actions, "agent_state", None) is not None
+
+
 def sanitize_model_event(
     event: Event,
     trusted_ids: set[str],
@@ -121,6 +127,17 @@ def sanitize_model_event(
     has_transcription = bool(getattr(event, "output_transcription", None))
     if not has_text and not has_transcription:
         return event, False
+
+    # Workflow checkpoint/resume events are never trusted as user-facing model text,
+    # even if their ID appears in stale trusted_model_event_ids or safe_overrides.
+    if has_workflow_agent_state(event):
+        new_parts = _non_text_parts(content)
+        updates: dict[str, Any] = {
+            "content": content.model_copy(update={"parts": new_parts}) if new_parts else None
+        }
+        if has_transcription:
+            updates["output_transcription"] = None
+        return event.model_copy(update=updates), True
 
     # Explicit safe override takes precedence over trust (fail-closed).
     if event.id in safe_overrides:
@@ -217,7 +234,10 @@ def sanitize_llm_request_contents(
         elif _has_text_part(ev_content):
             orig_raw = _extract_verbatim_text_parts(ev_content)
             orig_stripped = _extract_joined_text(ev_content)
-            if ev.id in safe_overrides:
+            if has_workflow_agent_state(ev):
+                if orig_stripped:
+                    disallowed_stripped_texts.add(orig_stripped)
+            elif ev.id in safe_overrides:
                 override_text = safe_overrides[ev.id]
                 override_stripped = override_text.strip()
                 if override_stripped:
@@ -262,6 +282,11 @@ def sanitize_llm_request_contents(
             if saw_fc and not has_unmatched_fc and len(matched_ev_ids) == 1:
                 matched_ev = event_by_id.get(next(iter(matched_ev_ids)))
 
+            if matched_ev is not None and has_workflow_agent_state(matched_ev):
+                kept_parts = _non_text_parts(content)
+                if kept_parts:
+                    sanitized_contents.append(content.model_copy(update={"parts": kept_parts}))
+                continue
             if matched_ev is not None and matched_ev.id in safe_overrides:
                 replacement = safe_overrides[matched_ev.id]
                 new_parts = _non_text_parts(content)
