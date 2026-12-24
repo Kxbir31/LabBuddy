@@ -32,7 +32,9 @@ from app.exceptions import (
     PayloadTooLargeError,
     ProcessingError,
     ResourceNotFoundError,
+    StorageCorruptionError,
     ValidationAppError,
+    classify_sqlite_error,
 )
 from config.settings import Settings
 from database.models import DateSource, StoredReport
@@ -181,6 +183,21 @@ class ReportAppService:
                 raise ProcessingError(
                     "Report ingestion failed while updating longitudinal memory. No partial data was retained."
                 ) from exc
+            except sqlite3.Error as exc:
+                classified = classify_sqlite_error(exc)
+                if classified is not None:
+                    log_fn = (
+                        logger.error
+                        if isinstance(classified, StorageCorruptionError)
+                        else logger.warning
+                    )
+                    log_fn(
+                        "Report upload storage error: category=%s sqlite_error=%s",
+                        classified.error_code,
+                        getattr(exc, "sqlite_errorname", None) or type(exc).__name__,
+                    )
+                    raise classified from exc
+                raise
             except Exception as exc:
                 logger.warning(
                     "Atomic report upload failed and rolled back: %s",
@@ -201,8 +218,16 @@ class ReportAppService:
                 ],
             )
         finally:
-            if temp_path is not None and temp_path.exists():
-                temp_path.unlink(missing_ok=True)
+            if temp_path is not None:
+                try:
+                    temp_path.unlink(missing_ok=True)
+                except OSError as cleanup_exc:
+                    # Never turn a committed upload into a failure or mask an earlier error;
+                    # do not log the local temporary file path.
+                    logger.warning(
+                        "Upload temporary-file cleanup failed: %s",
+                        type(cleanup_exc).__name__,
+                    )
 
     def list_reports(
         self,

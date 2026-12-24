@@ -14,6 +14,9 @@ class ApiError(BaseModel):
 
     code: str
     detail: str
+    message: str | None = None
+    retryable: bool = False
+    retry_after_seconds: float | None = None
 
 
 class ApiResponse(BaseModel, Generic[T]):

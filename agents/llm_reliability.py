@@ -154,6 +154,98 @@ def extract_retry_after_seconds(
     return min(parsed, max_delay)
 
 
+def classify_llm_error(exc: BaseException) -> Any:
+    """Map an upstream LLM/provider exception into a safe, typed AppError or None.
+
+    Never exposes raw provider messages, credentials, or response bodies.
+    """
+    from app.exceptions import (
+        ProviderBadRequestError,
+        ProviderConfigurationError,
+        ProviderRateLimitError,
+        ProviderTimeoutError,
+        ProviderUnavailableError,
+    )
+
+    litellm = _import_litellm()
+    openai = _import_openai()
+    status_code = getattr(exc, "status_code", None)
+    code_int = status_code if isinstance(status_code, int) else None
+
+    if (
+        isinstance(
+            exc,
+            (
+                litellm.AuthenticationError,
+                openai.AuthenticationError,
+                litellm.PermissionDeniedError,
+                openai.PermissionDeniedError,
+            ),
+        )
+        or code_int in {401, 403}
+    ):
+        return ProviderConfigurationError(
+            "The AI assistant is temporarily misconfigured. Your data remains safe."
+        )
+
+    if (
+        isinstance(
+            exc,
+            (
+                litellm.BadRequestError,
+                openai.BadRequestError,
+                litellm.UnprocessableEntityError,
+                openai.UnprocessableEntityError,
+            ),
+        )
+        or code_int in {400, 422}
+    ):
+        return ProviderBadRequestError(
+            "The AI service could not process this request."
+        )
+
+    if (
+        isinstance(exc, (litellm.RateLimitError, openai.RateLimitError))
+        or code_int == 429
+    ):
+        retry_after = extract_retry_after_seconds(exc, max_delay=60.0)
+        return ProviderRateLimitError(
+            "The AI service is temporarily busy. Please try again shortly.",
+            retry_after_seconds=retry_after,
+        )
+
+    if (
+        isinstance(
+            exc,
+            (asyncio.TimeoutError, TimeoutError, litellm.Timeout, openai.APITimeoutError),
+        )
+        or code_int == 408
+    ):
+        return ProviderTimeoutError(
+            "The AI request timed out. Please try again."
+        )
+
+    if (
+        isinstance(
+            exc,
+            (
+                litellm.APIConnectionError,
+                openai.APIConnectionError,
+                ConnectionError,
+                litellm.InternalServerError,
+                openai.InternalServerError,
+                litellm.ServiceUnavailableError,
+            ),
+        )
+        or (code_int is not None and code_int >= 500)
+    ):
+        return ProviderUnavailableError(
+            "The AI service is temporarily unavailable. Please try again."
+        )
+
+    return None
+
+
 def compute_backoff_delay(
     attempt: int,
     *,

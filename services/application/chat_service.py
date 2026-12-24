@@ -3,6 +3,7 @@
 import asyncio
 import datetime
 import logging
+import sqlite3
 from collections.abc import Callable
 from typing import Any
 
@@ -20,6 +21,7 @@ from agents.adk_sessions import (
     get_trusted_model_event_ids,
 )
 from agents.chat_grounding import validate_chat_response
+from agents.llm_reliability import classify_llm_error
 from agents.longitudinal_chat_agent import (
     CHAT_APP_NAME,
     ChatAgentConfigurationError,
@@ -37,10 +39,14 @@ from api.schemas.chat import (
     ToolProvenanceItem,
 )
 from app.exceptions import (
+    AppError,
     ConflictError,
     ProcessingError,
+    ProviderConfigurationError,
+    ProviderTimeoutError,
     ResourceNotFoundError,
     ValidationAppError,
+    classify_sqlite_error,
 )
 from config.settings import Settings
 from database.repository import ReportRepository
@@ -314,18 +320,39 @@ class LongitudinalChatService:
                 timeout=self.timeout_seconds,
             )
         except ChatAgentConfigurationError as exc:
-            raise ProcessingError(
-                "Conversational assistant is not configured (missing model API key)."
+            raise ProviderConfigurationError(
+                "Conversational assistant is not configured right now."
             ) from exc
         except StaleSessionError as exc:
             raise ConflictError(
                 "Conversation was updated by another request; please retry your message."
             ) from exc
         except asyncio.TimeoutError as exc:
-            raise ProcessingError(
+            raise ProviderTimeoutError(
                 "Conversational request timed out. Your prior messages remain saved."
             ) from exc
+        except sqlite3.Error as exc:
+            classified_db = classify_sqlite_error(exc)
+            if classified_db is not None:
+                logger.warning(
+                    "Conversational turn storage error for session=%s: category=%s",
+                    session_id,
+                    classified_db.error_code,
+                )
+                raise classified_db from exc
+            raise
+        except AppError:
+            raise
         except Exception as exc:
+            classified_llm = classify_llm_error(exc)
+            if classified_llm is not None:
+                logger.warning(
+                    "Conversational provider error for session=%s: category=%s error=%s",
+                    session_id,
+                    classified_llm.error_code,
+                    type(exc).__name__,
+                )
+                raise classified_llm from exc
             logger.warning(
                 "Conversational turn failed for session=%s: %s",
                 session_id,
@@ -337,7 +364,8 @@ class LongitudinalChatService:
 
         if not raw_reply:
             raise ProcessingError(
-                "The assistant returned an empty response. Your prior messages remain saved."
+                "The assistant returned an empty response. Your prior messages remain saved.",
+                error_code="EMPTY_MODEL_RESPONSE",
             )
 
         registry_entries = self.repository.get_active_catalog_entries(active_only=False)
@@ -405,6 +433,16 @@ class LongitudinalChatService:
                 raise ConflictError(
                     "Conversation was updated by another request; please retry your message."
                 ) from exc
+            except sqlite3.Error as exc:
+                classified_db = classify_sqlite_error(exc)
+                if classified_db is not None:
+                    logger.warning(
+                        "Failed to persist trusted event IDs for session=%s: category=%s",
+                        session_id,
+                        classified_db.error_code,
+                    )
+                    raise classified_db from exc
+                raise
             except Exception as exc:
                 logger.warning(
                     "Failed to persist trusted event IDs for session=%s: %s",
@@ -451,6 +489,16 @@ class LongitudinalChatService:
                     raise ConflictError(
                         "Conversation was updated by another request; please retry your message."
                     ) from exc
+                except sqlite3.Error as exc:
+                    classified_db = classify_sqlite_error(exc)
+                    if classified_db is not None:
+                        logger.warning(
+                            "Failed to persist safe override for session=%s: category=%s",
+                            session_id,
+                            classified_db.error_code,
+                        )
+                        raise classified_db from exc
+                    raise
                 except Exception as exc:
                     logger.warning(
                         "Failed to persist safe override for session=%s: %s",

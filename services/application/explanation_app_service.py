@@ -1,8 +1,11 @@
 """Application service wrapping Phase 5 & Phase 6J-B explanation generation and history."""
 
 import datetime
+import logging
 import math
+import sqlite3
 
+from agents.explanation_agent import MissingGroqApiKeyError
 from agents.explanation_service import (
     generate_and_persist_explanation,
     is_explanation_stale,
@@ -27,7 +30,14 @@ from api.schemas.explanations import (
     ReportExplanationView,
     ReportFindingItem,
 )
-from app.exceptions import ProcessingError, ResourceNotFoundError, ValidationAppError
+from app.exceptions import (
+    AppError,
+    ProcessingError,
+    ProviderConfigurationError,
+    ResourceNotFoundError,
+    ValidationAppError,
+    classify_sqlite_error,
+)
 from config.settings import Settings
 from database.models import (
     StoredExplanationNote,
@@ -37,6 +47,8 @@ from database.models import (
 from database.repository import ReportRepository
 from services.errors import ReportNotFoundError
 from services.result_schemas import ResultStatus
+
+logger = logging.getLogger(__name__)
 
 
 class ExplanationAppService:
@@ -83,7 +95,23 @@ class ExplanationAppService:
                 settings=self.ai_settings,
                 rebuild_memory=True,
             )
+        except MissingGroqApiKeyError as exc:
+            raise ProviderConfigurationError(
+                "The AI explanation service is not configured right now."
+            ) from exc
+        except sqlite3.Error as exc:
+            classified_db = classify_sqlite_error(exc)
+            if classified_db is not None:
+                logger.warning(
+                    "Explanation generation storage error: category=%s",
+                    classified_db.error_code,
+                )
+                raise classified_db from exc
+            raise
+        except AppError:
+            raise
         except Exception as exc:
+            logger.warning("Explanation generation failed: %s", type(exc).__name__)
             raise ProcessingError(
                 "Unable to generate explanation at this time."
             ) from exc
@@ -354,7 +382,25 @@ class ExplanationAppService:
             raise ResourceNotFoundError(f"Report #{report_id} not found.") from exc
         except (ExcludedReportError, EmptyReportContextError) as exc:
             raise ValidationAppError(str(exc)) from exc
+        except MissingGroqApiKeyError as exc:
+            raise ProviderConfigurationError(
+                "The AI explanation service is not configured right now."
+            ) from exc
+        except sqlite3.Error as exc:
+            classified_db = classify_sqlite_error(exc)
+            if classified_db is not None:
+                logger.warning(
+                    "Report explanation storage error: category=%s",
+                    classified_db.error_code,
+                )
+                raise classified_db from exc
+            raise
+        except AppError:
+            raise
         except Exception as exc:
+            logger.warning(
+                "Report explanation generation failed: %s", type(exc).__name__
+            )
             raise ProcessingError(
                 "Unable to generate report explanation at this time."
             ) from exc
