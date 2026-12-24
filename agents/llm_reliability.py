@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 import logging
+import math
 from collections.abc import AsyncGenerator, Callable
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 from google.adk.models.base_llm import BaseLlm
@@ -126,10 +129,34 @@ def is_retryable_llm_error(exc: BaseException) -> bool:
     return False
 
 
+def _lookup_retry_after_header(headers: Any) -> Any:
+    """Read Retry-After header case-insensitively from HTTP header mappings."""
+    if hasattr(headers, "get"):
+        for key in ("retry-after", "Retry-After"):
+            raw = headers.get(key)
+            if raw is not None:
+                return raw
+    if hasattr(headers, "items"):
+        for key, value in headers.items():
+            if str(key).lower() == "retry-after":
+                return value
+    return None
+
+
 def extract_retry_after_seconds(
-    exc: BaseException, *, max_delay: float
+    exc: BaseException,
+    *,
+    max_delay: float,
+    now: datetime.datetime | None = None,
 ) -> float | None:
-    """Extract numeric Retry-After seconds from provider error headers, clamped to max_delay."""
+    """Extract Retry-After delay (delta-seconds or HTTP-date), validated and clamped.
+
+    Returns None when absent, malformed, or non-finite (NaN/Inf). Negative
+    numeric values and past HTTP-dates clamp to 0.0; valid delays clamp to max_delay.
+    """
+    if not math.isfinite(max_delay) or max_delay < 0:
+        return None
+
     headers = getattr(exc, "headers", None)
     if headers is None:
         resp = getattr(exc, "response", None)
@@ -137,19 +164,40 @@ def extract_retry_after_seconds(
     if not headers:
         return None
 
-    raw_val = None
-    for key in ("retry-after", "Retry-After"):
-        if hasattr(headers, "get"):
-            raw_val = headers.get(key)
-            if raw_val is not None:
-                break
-    if raw_val is None:
+    raw_val = _lookup_retry_after_header(headers)
+    if raw_val is None or isinstance(raw_val, bool):
         return None
+
+    text = str(raw_val).strip()
+    if not text:
+        return None
+
+    parsed: float | None = None
     try:
-        parsed = float(str(raw_val).strip())
+        candidate = float(text)
     except (ValueError, TypeError):
-        return None
-    if parsed < 0:
+        candidate = None
+
+    if candidate is not None:
+        if not math.isfinite(candidate):
+            return None
+        parsed = candidate
+    else:
+        try:
+            dt = parsedate_to_datetime(text)
+        except (ValueError, TypeError, OverflowError):
+            return None
+        if dt is None or dt.tzinfo is None:
+            return None
+        reference = now if now is not None else datetime.datetime.now(datetime.timezone.utc)
+        if reference.tzinfo is None:
+            reference = reference.replace(tzinfo=datetime.timezone.utc)
+        delta = (dt.astimezone(datetime.timezone.utc) - reference.astimezone(datetime.timezone.utc)).total_seconds()
+        if not math.isfinite(delta):
+            return None
+        parsed = delta
+
+    if parsed <= 0:
         return 0.0
     return min(parsed, max_delay)
 

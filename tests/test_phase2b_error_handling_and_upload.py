@@ -495,3 +495,207 @@ def test_explanation_missing_key_storage_busy_and_fallback_safety(
     assert "upstream 503" not in fb_data["summary_text"]
     assert "upstream 503" not in str(fb_data["findings"])
     assert isinstance(ProcessingError("x"), ProcessingError)
+
+
+# ---------------------------------------------------------------------------
+# Phase 2B.1 regression tests — Retry-After, rate-limit policy & SQLite codes
+# ---------------------------------------------------------------------------
+
+
+def _exc_with_retry_after(value: str, *, use_response: bool = False) -> Exception:
+    class _HeaderError(Exception):
+        pass
+
+    err = _HeaderError("upstream limit")
+    if use_response:
+        class _Resp:
+            headers = {"Retry-After": value}
+
+        err.response = _Resp()  # type: ignore[attr-defined]
+    else:
+        err.headers = {"RETRY-AFTER": value}  # type: ignore[attr-defined]
+    return err
+
+
+def test_retry_after_parsing_delta_http_date_and_invalid_values() -> None:
+    """Retry-After parses delta-seconds & HTTP-date deterministically and rejects NaN/Inf/bad dates."""
+    import datetime
+
+    from agents.llm_reliability import extract_retry_after_seconds
+
+    fixed_now = datetime.datetime(2026, 12, 24, 12, 0, 0, tzinfo=datetime.timezone.utc)
+
+    # Numeric delta-seconds
+    assert extract_retry_after_seconds(_exc_with_retry_after("30"), max_delay=60.0, now=fixed_now) == 30.0
+    assert extract_retry_after_seconds(_exc_with_retry_after("12.3", use_response=True), max_delay=60.0, now=fixed_now) == 12.3
+    # Excessively large numeric clamped to max_delay
+    assert extract_retry_after_seconds(_exc_with_retry_after("9999"), max_delay=60.0, now=fixed_now) == 60.0
+    # Negative finite numeric clamped to 0.0
+    assert extract_retry_after_seconds(_exc_with_retry_after("-5"), max_delay=60.0, now=fixed_now) == 0.0
+
+    # HTTP-date in the future (+45s) and beyond max_delay (+300s -> clamped to 60.0)
+    assert (
+        extract_retry_after_seconds(
+            _exc_with_retry_after("Thu, 24 Dec 2026 12:00:45 GMT"),
+            max_delay=60.0,
+            now=fixed_now,
+        )
+        == 45.0
+    )
+    assert (
+        extract_retry_after_seconds(
+            _exc_with_retry_after("Thu, 24 Dec 2026 12:05:00 GMT"),
+            max_delay=60.0,
+            now=fixed_now,
+        )
+        == 60.0
+    )
+    # HTTP-date in the past -> 0.0
+    assert (
+        extract_retry_after_seconds(
+            _exc_with_retry_after("Thu, 24 Dec 2026 11:59:10 GMT"),
+            max_delay=60.0,
+            now=fixed_now,
+        )
+        == 0.0
+    )
+
+    # Invalid dates and non-finite numeric values rejected (None)
+    for bad in ("not-a-date", "NaN", "nan", "inf", "+inf", "-inf", "Infinity", "-Infinity", ""):
+        assert extract_retry_after_seconds(_exc_with_retry_after(bad), max_delay=60.0, now=fixed_now) is None
+
+
+def test_app_rate_limit_vs_upstream_provider_rate_limit_and_header_consistency(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """App rate limit returns 429; upstream throttling returns 503 with consistent Retry-After."""
+    import httpx
+    import litellm
+    import services.application.chat_service as chat_mod
+    from app.exceptions import _build_app_error_response, sanitize_retry_after_seconds
+
+    # 1) NaN/Inf/negative values sanitized before JSON/header serialization.
+    assert sanitize_retry_after_seconds(float("nan")) is None
+    assert sanitize_retry_after_seconds(float("inf")) is None
+    assert sanitize_retry_after_seconds(float("-inf")) is None
+    assert sanitize_retry_after_seconds(-10.0) == 0.0
+
+    bad_exc = ProviderRateLimitError("throttled", retry_after_seconds=float("nan"))
+    assert bad_exc.retry_after_seconds is None
+    bad_resp = _build_app_error_response(bad_exc)
+    assert "retry-after" not in {k.lower() for k in bad_resp.headers}
+
+    # 2) App-level rate limiting returns HTTP 429 (distinct from upstream 503).
+    app = create_app(
+        AppSettings(
+            _env_file=None,
+            database_path=str(tmp_path / "rl_policy.db"),
+            environment="test",
+            auth_rate_limit_max_attempts=2,
+        )
+    )
+    client = TestClient(app, raise_server_exceptions=False)
+    for _ in range(2):
+        client.post(
+            "/api/v1/auth/login",
+            json={"email": "x@example.com", "password": "WrongPassword123"},
+        )
+    app_rl = client.post(
+        "/api/v1/auth/login",
+        json={"email": "x@example.com", "password": "WrongPassword123"},
+    )
+    assert app_rl.status_code == 429
+    assert app_rl.json()["error"]["retryable"] is True
+
+    # 3) Upstream Groq throttling with fractional delta-seconds returns 503 PROVIDER_RATE_LIMITED
+    #    with consistent JSON retry_after_seconds and ceil HTTP Retry-After header.
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "rl_user@example.com", "password": "Password123!", "full_name": "RL User"},
+    )
+    headers = {"Authorization": f"Bearer {reg.json()['data']['access_token']}"}
+    sess_id = client.post("/api/v1/chat/sessions", headers=headers).json()["data"]["session_id"]
+
+    req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    rl_http = httpx.Response(429, headers={"Retry-After": "12.3"}, request=req)
+
+    async def _rl_turn(**_kw: Any) -> Any:
+        raise litellm.RateLimitError(
+            message="upstream quota",
+            llm_provider="groq",
+            model="groq/llama-3.3-70b-versatile",
+            response=rl_http,
+        )
+
+    monkeypatch.setattr(chat_mod, "run_chat_turn", _rl_turn)
+    up_rl = client.post(f"/api/v1/chat/sessions/{sess_id}/messages", headers=headers, json={"message": "Hi"})
+    assert up_rl.status_code == 503
+    assert up_rl.json()["error"]["code"] == "PROVIDER_RATE_LIMITED"
+    assert up_rl.json()["error"]["retryable"] is True
+    assert up_rl.json()["error"]["retry_after_seconds"] == 12.3
+    assert up_rl.headers.get("retry-after") == "13"
+
+    # 4) Upstream 429 with invalid Retry-After (NaN) produces valid JSON and omits Retry-After header.
+    nan_http = httpx.Response(429, headers={"Retry-After": "NaN"}, request=req)
+
+    async def _nan_rl_turn(**_kw: Any) -> Any:
+        raise litellm.RateLimitError(
+            message="upstream quota",
+            llm_provider="groq",
+            model="groq/llama-3.3-70b-versatile",
+            response=nan_http,
+        )
+
+    monkeypatch.setattr(chat_mod, "run_chat_turn", _nan_rl_turn)
+    up_nan = client.post(f"/api/v1/chat/sessions/{sess_id}/messages", headers=headers, json={"message": "Hi"})
+    assert up_nan.status_code == 503
+    assert up_nan.json()["error"]["code"] == "PROVIDER_RATE_LIMITED"
+    assert up_nan.json()["error"]["retry_after_seconds"] is None
+    assert "retry-after" not in {k.lower() for k in up_nan.headers}
+
+
+def test_sqlite_classification_prefers_numeric_and_extended_codes() -> None:
+    """Numeric primary/extended SQLite codes govern; message fallback applies only without metadata."""
+    # Primary and extended codes (including real sqlite_errorcode attributes).
+    cases: list[tuple[int, type[Any], str, bool]] = [
+        (sqlite3.SQLITE_BUSY, StorageBusyError, "STORAGE_BUSY", True),
+        (sqlite3.SQLITE_BUSY_TIMEOUT, StorageBusyError, "STORAGE_BUSY", True),
+        (sqlite3.SQLITE_LOCKED, StorageBusyError, "STORAGE_BUSY", True),
+        (sqlite3.SQLITE_LOCKED_SHAREDCACHE, StorageBusyError, "STORAGE_BUSY", True),
+        (sqlite3.SQLITE_IOERR, StorageUnavailableError, "STORAGE_UNAVAILABLE", True),
+        (sqlite3.SQLITE_IOERR_READ, StorageUnavailableError, "STORAGE_UNAVAILABLE", True),
+        (sqlite3.SQLITE_FULL, StorageUnavailableError, "STORAGE_UNAVAILABLE", True),
+        (sqlite3.SQLITE_CANTOPEN_ISDIR, StorageUnavailableError, "STORAGE_UNAVAILABLE", True),
+        (sqlite3.SQLITE_READONLY_RECOVERY, StorageUnavailableError, "STORAGE_UNAVAILABLE", True),
+        (sqlite3.SQLITE_CORRUPT, StorageCorruptionError, "STORAGE_CORRUPTION", False),
+        (sqlite3.SQLITE_CORRUPT_INDEX, StorageCorruptionError, "STORAGE_CORRUPTION", False),
+        (sqlite3.SQLITE_NOTADB, StorageCorruptionError, "STORAGE_CORRUPTION", False),
+    ]
+    for code, expected_cls, expected_code, expected_retryable in cases:
+        err = sqlite3.OperationalError("generic text")
+        err.sqlite_errorcode = code
+        classified = classify_sqlite_error(err)
+        assert isinstance(classified, expected_cls), f"code={code}"
+        assert classified.error_code == expected_code
+        assert classified.retryable is expected_retryable
+
+    # Code metadata takes precedence over misleading message text (no fallback when code is set).
+    prog_err = sqlite3.OperationalError("no such column: locked_at")
+    prog_err.sqlite_errorcode = sqlite3.SQLITE_ERROR
+    assert classify_sqlite_error(prog_err) is None
+
+    # Integrity violations always return None so service-level conflict handlers handle duplicates.
+    int_err = sqlite3.IntegrityError("UNIQUE constraint failed")
+    int_err.sqlite_errorcode = sqlite3.SQLITE_CONSTRAINT_UNIQUE
+    assert classify_sqlite_error(int_err) is None
+
+    # sqlite_errorname works when sqlite_errorcode is absent.
+    name_err = sqlite3.OperationalError("opaque")
+    name_err.sqlite_errorname = "SQLITE_IOERR_FSYNC"
+    classified_name = classify_sqlite_error(name_err)
+    assert isinstance(classified_name, StorageUnavailableError)
+    assert classified_name.error_code == "STORAGE_UNAVAILABLE"
+
+    # Message fallback works strictly when neither code nor errorname metadata is present.
+    assert isinstance(classify_sqlite_error(sqlite3.OperationalError("database is locked")), StorageBusyError)
+    assert classify_sqlite_error(sqlite3.OperationalError("syntax error near SELECT")) is None

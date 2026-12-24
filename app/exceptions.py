@@ -14,6 +14,16 @@ from api.schemas.common import ApiError, ApiResponse
 logger = logging.getLogger(__name__)
 
 
+def sanitize_retry_after_seconds(value: float | int | None) -> float | None:
+    """Return a finite non-negative float or None so NaN/Inf never leak into JSON/headers."""
+    if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    fval = float(value)
+    if not math.isfinite(fval):
+        return None
+    return max(0.0, fval)
+
+
 class AppError(Exception):
     """Base application-layer error mapped to a structured HTTP response."""
 
@@ -35,7 +45,7 @@ class AppError(Exception):
             self.error_code = error_code
         if retryable is not None:
             self.retryable = retryable
-        self.retry_after_seconds = retry_after_seconds
+        self.retry_after_seconds = sanitize_retry_after_seconds(retry_after_seconds)
 
 
 class AuthenticationError(AppError):
@@ -95,7 +105,13 @@ class ProcessingError(AppError):
 
 
 class RateLimitError(AppError):
-    """Raised when an endpoint exceeds allowed request rate."""
+    """Raised when a LabBuddy client exceeds application-level request limits (HTTP 429).
+
+    Distinct from upstream dependency throttling (ProviderRateLimitError, HTTP 503):
+    here the caller itself exceeded LabBuddy's configured quota.
+    Note: error_code remains 'rate_limit_exceeded' to preserve existing API contract
+    verified by tests/phase6i/test_auth_security.py.
+    """
 
     status_code = status.HTTP_429_TOO_MANY_REQUESTS
     error_code = "rate_limit_exceeded"
@@ -159,7 +175,11 @@ class ProviderUnavailableError(ProviderError):
 
 
 class ProviderRateLimitError(ProviderError):
-    """Raised when the upstream AI provider throttles requests (HTTP 429)."""
+    """Raised when an upstream AI provider throttles LabBuddy (HTTP 503, retryable).
+
+    Returns 503 rather than 429 because the LabBuddy client has not exceeded its own
+    quota; an upstream dependency is temporarily throttling requests.
+    """
 
     status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     error_code = "PROVIDER_RATE_LIMITED"
@@ -182,51 +202,85 @@ class ProviderBadRequestError(ProviderError):
     retryable = False
 
 
-def classify_sqlite_error(exc: sqlite3.Error) -> AppError | None:
-    """Classify SQLite exceptions without treating programming errors as retryable.
+_SQLITE_BUSY_PRIMARY_CODES = frozenset({sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED})
+_SQLITE_CORRUPT_PRIMARY_CODES = frozenset({sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB})
+_SQLITE_UNAVAILABLE_PRIMARY_CODES = frozenset(
+    {
+        sqlite3.SQLITE_IOERR,
+        sqlite3.SQLITE_FULL,
+        sqlite3.SQLITE_CANTOPEN,
+        sqlite3.SQLITE_READONLY,
+    }
+)
 
-    Returns a structured AppError for busy/locked, temporary I/O/disk/open failures,
-    and corruption. Returns None for programming/schema errors so they map to a safe
-    generic 500 internal error with full internal diagnostics.
+
+def classify_sqlite_error(exc: sqlite3.Error) -> AppError | None:
+    """Classify SQLite exceptions preferring sqlite_errorcode and sqlite_errorname.
+
+    Primary/extended SQLite result codes are matched first (via `code & 0xFF`).
+    Message matching is used only when neither code nor errorname metadata is set.
+    Integrity, programming, and interface errors return None so conflict handlers
+    and the generic 500 handler remain intact.
     """
-    if isinstance(exc, (sqlite3.ProgrammingError, sqlite3.InterfaceError)):
+    if isinstance(
+        exc, (sqlite3.ProgrammingError, sqlite3.InterfaceError, sqlite3.IntegrityError)
+    ):
         return None
 
-    msg = str(exc).lower()
-    err_name = str(getattr(exc, "sqlite_errorname", "") or "").upper()
+    err_code = getattr(exc, "sqlite_errorcode", None)
+    if isinstance(err_code, int) and not isinstance(err_code, bool):
+        primary = err_code & 0xFF
+        if primary in _SQLITE_BUSY_PRIMARY_CODES:
+            return StorageBusyError("Your data is temporarily busy. Please try again.")
+        if primary in _SQLITE_CORRUPT_PRIMARY_CODES:
+            return StorageCorruptionError(
+                "A storage integrity error occurred. Please contact support."
+            )
+        if primary in _SQLITE_UNAVAILABLE_PRIMARY_CODES:
+            return StorageUnavailableError(
+                "Your data is temporarily unavailable. Please try again."
+            )
+        return None
 
-    if (
-        "locked" in msg
-        or "busy" in msg
-        or err_name.startswith("SQLITE_BUSY")
-        or err_name.startswith("SQLITE_LOCKED")
-    ):
+    err_name = getattr(exc, "sqlite_errorname", None)
+    if isinstance(err_name, str) and err_name.strip():
+        upper_name = err_name.strip().upper()
+        if upper_name.startswith(("SQLITE_BUSY", "SQLITE_LOCKED")):
+            return StorageBusyError("Your data is temporarily busy. Please try again.")
+        if upper_name.startswith(("SQLITE_CORRUPT", "SQLITE_NOTADB")):
+            return StorageCorruptionError(
+                "A storage integrity error occurred. Please contact support."
+            )
+        if upper_name.startswith(
+            ("SQLITE_IOERR", "SQLITE_FULL", "SQLITE_CANTOPEN", "SQLITE_READONLY")
+        ):
+            return StorageUnavailableError(
+                "Your data is temporarily unavailable. Please try again."
+            )
+        return None
+
+    # Fallback only when neither numeric code nor errorname metadata is available.
+    msg = str(exc).lower()
+    if "locked" in msg or "busy" in msg:
         return StorageBusyError("Your data is temporarily busy. Please try again.")
 
-    if (
-        "malformed" in msg
-        or "corrupt" in msg
-        or "not a database" in msg
-        or err_name.startswith("SQLITE_CORRUPT")
-        or err_name.startswith("SQLITE_NOTADB")
-    ):
+    if "malformed" in msg or "corrupt" in msg or "not a database" in msg:
         return StorageCorruptionError(
             "A storage integrity error occurred. Please contact support."
         )
 
-    if isinstance(exc, sqlite3.OperationalError) and (
-        "disk i/o" in msg
-        or "i/o error" in msg
-        or "disk is full" in msg
-        or "no space" in msg
-        or "unable to open" in msg
-        or "can't open" in msg
-        or "readonly" in msg
-        or "read-only" in msg
-        or err_name.startswith("SQLITE_IOERR")
-        or err_name.startswith("SQLITE_FULL")
-        or err_name.startswith("SQLITE_CANTOPEN")
-        or err_name.startswith("SQLITE_READONLY")
+    if isinstance(exc, sqlite3.OperationalError) and any(
+        token in msg
+        for token in (
+            "disk i/o",
+            "i/o error",
+            "disk is full",
+            "no space",
+            "unable to open",
+            "can't open",
+            "readonly",
+            "read-only",
+        )
     ):
         return StorageUnavailableError(
             "Your data is temporarily unavailable. Please try again."
@@ -237,8 +291,9 @@ def classify_sqlite_error(exc: sqlite3.Error) -> AppError | None:
 
 def _build_app_error_response(exc: AppError) -> JSONResponse:
     headers: dict[str, str] = {}
-    if exc.retry_after_seconds is not None and exc.retry_after_seconds >= 0:
-        header_val = max(1, math.ceil(exc.retry_after_seconds)) if exc.retry_after_seconds > 0 else 0
+    safe_retry_after = sanitize_retry_after_seconds(exc.retry_after_seconds)
+    if safe_retry_after is not None:
+        header_val = math.ceil(safe_retry_after) if safe_retry_after > 0 else 0
         headers["Retry-After"] = str(header_val)
     payload = ApiResponse[None](
         success=False,
@@ -249,7 +304,7 @@ def _build_app_error_response(exc: AppError) -> JSONResponse:
             detail=exc.message,
             message=exc.message,
             retryable=exc.retryable,
-            retry_after_seconds=exc.retry_after_seconds,
+            retry_after_seconds=safe_retry_after,
         ),
     )
     return JSONResponse(
