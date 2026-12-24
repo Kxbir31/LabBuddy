@@ -491,6 +491,7 @@ def test_explanation_missing_key_storage_busy_and_fallback_safety(
     assert r_fb.status_code == 200
     fb_data = r_fb.json()["data"]
     assert fb_data["source"] == "DETERMINISTIC_FALLBACK"
-    assert "14.2" in fb_data["summary_text"]
+    assert any("14.2" in f["narrative"] for f in fb_data["findings"])
     assert "upstream 503" not in fb_data["summary_text"]
+    assert "upstream 503" not in str(fb_data["findings"])
     assert isinstance(ProcessingError("x"), ProcessingError)
