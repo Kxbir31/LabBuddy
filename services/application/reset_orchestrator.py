@@ -155,22 +155,25 @@ class ResetOrchestrator:
         if self.session_service is None:
             return
         deleted_session_ids: set[str] = set()
-        page_token: str | None = None
         for _ in range(MAX_CHAT_DELETE_PASSES):
-            sessions, next_token = await self._list_user_chat_sessions(
-                user_id, page_token=page_token
-            )
-            if not sessions and next_token is None:
-                break
-            for sess in sessions:
-                deleted_session_ids.add(sess.id)
-                await self.session_service.delete_session(
-                    app_name=CHAT_APP_NAME,
-                    user_id=user_id,
-                    session_id=sess.id,
+            deleted_any_in_pass = False
+            page_token: str | None = None
+            for _page in range(MAX_CHAT_DELETE_PASSES):
+                sessions, next_token = await self._list_user_chat_sessions(
+                    user_id, page_token=page_token
                 )
-            page_token = next_token
-            if not sessions and page_token is None:
+                for sess in sessions:
+                    deleted_session_ids.add(sess.id)
+                    deleted_any_in_pass = True
+                    await self.session_service.delete_session(
+                        app_name=CHAT_APP_NAME,
+                        user_id=user_id,
+                        session_id=sess.id,
+                    )
+                if next_token is None:
+                    break
+                page_token = next_token
+            if not deleted_any_in_pass:
                 break
         await self._verify_adk_chat_empty(user_id, deleted_session_ids)
 
@@ -213,10 +216,12 @@ class ResetOrchestrator:
     ) -> AppError:
         failure_code = default_failure_code
         classified: AppError | None = None
-        if isinstance(exc, sqlite3.Error):
-            classified = classify_sqlite_error(exc)
-            if classified is not None:
-                failure_code = classified.error_code
+        for candidate in (exc, getattr(exc, "__cause__", None)):
+            if isinstance(candidate, sqlite3.Error):
+                classified = classify_sqlite_error(candidate)
+                if classified is not None:
+                    failure_code = classified.error_code
+                    break
         try:
             self.journal.record_failure(user_id, operation_id, failure_code)
         except Exception as rec_exc:
