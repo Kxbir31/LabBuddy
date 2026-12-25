@@ -17,6 +17,7 @@ class ApiError(BaseModel):
     message: str | None = None
     retryable: bool = False
     retry_after_seconds: float | None = None
+    operation_id: str | None = None
 
 
 class ApiResponse(BaseModel, Generic[T]):

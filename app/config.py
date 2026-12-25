@@ -41,6 +41,10 @@ class AppSettings(BaseSettings):
     session_ttl_hours: int = 24
     auth_rate_limit_max_attempts: int = 15
     auth_rate_limit_window_seconds: int = 60
+    mutation_permit_ttl_seconds: float = Field(default=60.0, gt=0.0, le=3600.0)
+    reset_drain_timeout_seconds: float = Field(default=5.0, ge=0.0, le=120.0)
+    reset_lease_seconds: float = Field(default=30.0, gt=0.0, le=600.0)
+    enable_startup_reset_recovery: bool = True
     secret_key: str = ""
     cors_origins: list[str] = Field(
         default_factory=lambda: ["http://localhost:8000", "http://127.0.0.1:8000"]

@@ -2,7 +2,7 @@
 
 import sqlite3
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 CREATE_USERS_TABLE = """
 CREATE TABLE IF NOT EXISTS users (
@@ -356,6 +356,8 @@ CREATE TABLE IF NOT EXISTS user_reset_operations (
         )),
     attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
     last_failure_code TEXT,
+    worker_id TEXT,
+    lease_expires_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     completed_at TEXT,
@@ -411,12 +413,50 @@ V4_DDL_STATEMENTS = (
     *CREATE_USER_RESET_OPERATIONS_INDEXES,
 )
 
+CREATE_USER_MUTATION_GATES_TABLE = """
+CREATE TABLE IF NOT EXISTS user_mutation_gates (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE RESTRICT,
+    admission_closed INTEGER NOT NULL DEFAULT 0 CHECK (admission_closed IN (0, 1)),
+    active_operation_id TEXT REFERENCES user_reset_operations(operation_id) ON DELETE SET NULL,
+    gate_epoch INTEGER NOT NULL DEFAULT 1 CHECK (gate_epoch >= 1),
+    closed_at TEXT,
+    updated_at TEXT NOT NULL
+);
+"""
+
+CREATE_USER_MUTATION_PERMITS_TABLE = """
+CREATE TABLE IF NOT EXISTS user_mutation_permits (
+    permit_id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    operation_name TEXT NOT NULL,
+    worker_id TEXT NOT NULL,
+    gate_epoch INTEGER NOT NULL CHECK (gate_epoch >= 1),
+    state TEXT NOT NULL CHECK (state IN ('ACTIVE', 'RELEASED', 'EXPIRED')),
+    acquired_at TEXT NOT NULL,
+    heartbeat_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    released_at TEXT
+);
+"""
+
+CREATE_USER_MUTATION_PERMITS_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_user_mutation_permits_user_state "
+    "ON user_mutation_permits(user_id, state, expires_at);"
+)
+
+V5_DDL_STATEMENTS = (
+    *V4_DDL_STATEMENTS,
+    CREATE_USER_MUTATION_GATES_TABLE,
+    CREATE_USER_MUTATION_PERMITS_TABLE,
+    CREATE_USER_MUTATION_PERMITS_INDEX,
+)
+
 
 def initialize_schema(connection: sqlite3.Connection) -> None:
-    """Create all v4 tables, indexes, and triggers, and record schema version."""
+    """Create all v5 tables, indexes, and triggers, and record schema version."""
     connection.execute("BEGIN IMMEDIATE;")
     try:
-        for statement in V4_DDL_STATEMENTS:
+        for statement in V5_DDL_STATEMENTS:
             connection.execute(statement)
         connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         connection.commit()

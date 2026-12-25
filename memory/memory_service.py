@@ -2,7 +2,7 @@
 
 import logging
 
-from database.models import TestProfile, TransitionRecord
+from database.models import MutationPermit, TestProfile, TransitionRecord
 from database.repository import ReportRepository
 from memory.profile_builder import _filter_usable_history, build_test_profile
 from memory.transition_engine import build_transition
@@ -22,7 +22,12 @@ def _build_transitions_for_history(
     return transitions
 
 
-def rebuild_user_memory(repository: ReportRepository, user_id: str) -> None:
+def rebuild_user_memory(
+    repository: ReportRepository,
+    user_id: str,
+    *,
+    mutation_permit: MutationPermit | None = None,
+) -> None:
     """Rebuild all derived profiles and transitions for user_id from episodic data."""
     histories = repository.get_all_user_test_histories(user_id)
     profiles: list[TestProfile] = []
@@ -34,7 +39,9 @@ def rebuild_user_memory(repository: ReportRepository, user_id: str) -> None:
         profiles.append(build_test_profile(user_id, test_id, history))
         transitions.extend(_build_transitions_for_history(history))
 
-    repository.replace_derived_memory(user_id, profiles, transitions)
+    repository.replace_derived_memory(
+        user_id, profiles, transitions, mutation_permit=mutation_permit
+    )
     logger.info(
         "Rebuilt longitudinal memory for user=%s: %d profile(s), %d transition(s).",
         user_id,

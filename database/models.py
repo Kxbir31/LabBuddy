@@ -337,9 +337,21 @@ class ResetOperationRecord(BaseModel):
     phase: ResetOperationPhase
     attempt_count: int = 0
     last_failure_code: str | None = None
+    worker_id: str | None = None
+    lease_expires_at: datetime.datetime | None = None
     created_at: datetime.datetime
     updated_at: datetime.datetime
     completed_at: datetime.datetime | None = None
+
+
+class MutationPermit(BaseModel):
+    """Active SQLite-backed admission permit bound to a mutation gate epoch."""
+
+    permit_id: str
+    user_id: str
+    operation_name: str
+    worker_id: str
+    gate_epoch: int
 
 
 class StoredSession(BaseModel):

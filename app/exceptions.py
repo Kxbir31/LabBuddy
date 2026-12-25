@@ -38,6 +38,7 @@ class AppError(Exception):
         error_code: str | None = None,
         retryable: bool | None = None,
         retry_after_seconds: float | None = None,
+        operation_id: str | None = None,
     ) -> None:
         super().__init__(message)
         self.message = message
@@ -46,6 +47,7 @@ class AppError(Exception):
         if retryable is not None:
             self.retryable = retryable
         self.retry_after_seconds = sanitize_retry_after_seconds(retry_after_seconds)
+        self.operation_id = operation_id
 
 
 class AuthenticationError(AppError):
@@ -86,6 +88,22 @@ class ConflictError(AppError):
     status_code = status.HTTP_409_CONFLICT
     error_code = "conflict"
     retryable = False
+
+
+class MutationBlockedByResetError(ConflictError):
+    """Raised when user mutations are closed because a workspace reset is active."""
+
+    status_code = status.HTTP_409_CONFLICT
+    error_code = "MUTATION_BLOCKED_BY_RESET"
+    retryable = True
+
+
+class StaleMutationPermitError(ConflictError):
+    """Raised when an operation's mutation permit expired or was invalidated by reset."""
+
+    status_code = status.HTTP_409_CONFLICT
+    error_code = "STALE_MUTATION_PERMIT"
+    retryable = True
 
 
 class PayloadTooLargeError(AppError):
@@ -305,6 +323,7 @@ def _build_app_error_response(exc: AppError) -> JSONResponse:
             message=exc.message,
             retryable=exc.retryable,
             retry_after_seconds=safe_retry_after,
+            operation_id=exc.operation_id,
         ),
     )
     return JSONResponse(

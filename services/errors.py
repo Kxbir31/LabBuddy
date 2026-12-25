@@ -55,3 +55,11 @@ class ResetOperationActiveError(Exception):
 
 class InvalidResetTransitionError(Exception):
     """Raised when a requested reset state-machine transition is not permitted."""
+
+
+class MutationBlockedByResetDomainError(Exception):
+    """Raised when a mutation is rejected because user reset admission is closed."""
+
+
+class StaleMutationPermitDomainError(Exception):
+    """Raised when an in-flight mutation attempts to commit with an expired/invalid permit."""

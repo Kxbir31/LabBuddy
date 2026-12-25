@@ -57,10 +57,13 @@ class UserDataResetRequest(BaseModel):
 
 
 class UserDataResetData(BaseModel):
-    """Result of resetting all LabBuddy workspace data for the authenticated user."""
+    """Result or in-progress status of resetting LabBuddy workspace data for the caller."""
 
     model_config = ConfigDict(extra="forbid")
 
+    operation_id: str | None = None
+    status: str = "COMPLETED"
+    phase: str = "COMPLETED"
     reset_completed: bool
     account_retained: bool
     other_sessions_revoked: bool

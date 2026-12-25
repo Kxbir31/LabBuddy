@@ -18,6 +18,7 @@ from database.models import (
     ExplanationNoteCreate,
     HistoryPoint,
     LegacyParameterMappingEntry,
+    MutationPermit,
     ParameterAliasEntry,
     ParameterRegistryEntry,
     ReportExplanationCreate,
@@ -41,11 +42,13 @@ from memory.transition_engine import build_transition
 from services.errors import (
     DuplicateReportError,
     InvalidParameterError,
+    MutationBlockedByResetDomainError,
     ReportNotFoundError,
     ResetOperationActiveError,
     ResetOperationNotFoundError,
     ResultNotFoundError,
     ResultResolutionConflictError,
+    StaleMutationPermitDomainError,
 )
 from services.result_schemas import (
     REASON_AMBIGUOUS_TEST_NAME,
@@ -467,6 +470,7 @@ class ReportRepository:
         extraction_metadata: dict[str, Any] | None = None,
         rebuild_memory: bool = False,
         memory_rebuilder: Callable[[sqlite3.Connection, str], None] | None = None,
+        mutation_permit: MutationPermit | None = None,
     ) -> int:
         """Atomically save a report, its results, and optionally rebuild derived memory."""
         date_label = (
@@ -480,6 +484,9 @@ class ReportRepository:
         try:
             connection.execute("BEGIN IMMEDIATE;")
             try:
+                _assert_mutation_permit_active_in_tx(
+                    connection, user_id, mutation_permit
+                )
                 existing_row = connection.execute(
                     "SELECT id, report_date FROM reports WHERE user_id = ? AND file_hash = ?;",
                     (user_id, ingested.file_hash),
@@ -515,6 +522,9 @@ class ReportRepository:
                     else:
                         self._rebuild_derived_memory_in_tx(connection, user_id)
 
+                _assert_mutation_permit_active_in_tx(
+                    connection, user_id, mutation_permit
+                )
                 connection.commit()
                 return report_id
             except Exception:
@@ -717,56 +727,164 @@ class ReportRepository:
         finally:
             connection.close()
 
-    def set_report_excluded(self, report_id: int, excluded: bool) -> None:
-        """Mark a report as excluded or included, raising if not found."""
-        connection = open_connection(self.db_path)
-        try:
-            with connection:
-                cursor = connection.execute(
-                    "UPDATE reports SET is_excluded = ? WHERE id = ?;",
-                    (int(excluded), report_id),
-                )
-                if cursor.rowcount == 0:
-                    raise ReportNotFoundError(f"Report #{report_id} not found.")
-        finally:
-            connection.close()
-
-    def delete_report(self, report_id: int) -> None:
-        """Delete a report (cascading to results, change_log, and analysis_notes)."""
-        connection = open_connection(self.db_path)
-        try:
-            with connection:
-                cursor = connection.execute(
-                    "DELETE FROM reports WHERE id = ?;", (report_id,)
-                )
-                if cursor.rowcount == 0:
-                    raise ReportNotFoundError(f"Report #{report_id} not found.")
-        finally:
-            connection.close()
-
-    def delete_all_user_data(
-        self, user_id: str, *, keep_token_hash: str | None = None
+    def set_report_excluded(
+        self,
+        report_id: int,
+        excluded: bool,
+        *,
+        mutation_permit: MutationPermit | None = None,
     ) -> None:
-        """Atomically delete all user reports, results, derived memory, and explanations."""
+        """Mark a report as excluded or included, raising if not found."""
         connection = open_connection(self.db_path)
         try:
             connection.execute("BEGIN IMMEDIATE;")
             try:
+                owner_row = connection.execute(
+                    "SELECT user_id FROM reports WHERE id = ?;", (report_id,)
+                ).fetchone()
+                if owner_row is None:
+                    raise ReportNotFoundError(f"Report #{report_id} not found.")
+                _assert_mutation_permit_active_in_tx(
+                    connection, owner_row["user_id"], mutation_permit
+                )
+                connection.execute(
+                    "UPDATE reports SET is_excluded = ? WHERE id = ?;",
+                    (int(excluded), report_id),
+                )
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+        finally:
+            connection.close()
+
+    def delete_report(
+        self,
+        report_id: int,
+        *,
+        mutation_permit: MutationPermit | None = None,
+    ) -> None:
+        """Delete a report (cascading to results, change_log, and analysis_notes)."""
+        connection = open_connection(self.db_path)
+        try:
+            connection.execute("BEGIN IMMEDIATE;")
+            try:
+                owner_row = connection.execute(
+                    "SELECT user_id FROM reports WHERE id = ?;", (report_id,)
+                ).fetchone()
+                if owner_row is None:
+                    raise ReportNotFoundError(f"Report #{report_id} not found.")
+                _assert_mutation_permit_active_in_tx(
+                    connection, owner_row["user_id"], mutation_permit
+                )
+                connection.execute(
+                    "DELETE FROM reports WHERE id = ?;", (report_id,)
+                )
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+        finally:
+            connection.close()
+
+    def delete_all_user_data(
+        self,
+        user_id: str,
+        *,
+        keep_token_hash: str | None = None,
+        operation_id: str | None = None,
+    ) -> None:
+        """Atomically delete all user clinical data, verify removal, and optionally complete reset."""
+        connection = open_connection(self.db_path)
+        try:
+            connection.execute("BEGIN IMMEDIATE;")
+            try:
+                now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
                 connection.execute(
                     "DELETE FROM report_explanations WHERE user_id = ?;", (user_id,)
+                )
+                connection.execute(
+                    "DELETE FROM result_review_events WHERE user_id = ?;", (user_id,)
+                )
+                connection.execute(
+                    "DELETE FROM change_log WHERE user_id = ?;", (user_id,)
                 )
                 connection.execute("DELETE FROM reports WHERE user_id = ?;", (user_id,))
                 connection.execute(
                     "DELETE FROM test_profiles WHERE user_id = ?;", (user_id,)
                 )
                 if keep_token_hash is not None:
-                    revoked_at = datetime.datetime.now(
-                        datetime.timezone.utc
-                    ).isoformat()
                     connection.execute(
                         "UPDATE user_sessions SET revoked_at = ? "
                         "WHERE user_id = ? AND token_hash != ? AND revoked_at IS NULL;",
-                        (revoked_at, user_id, keep_token_hash),
+                        (now_iso, user_id, keep_token_hash),
+                    )
+
+                remaining_counts = (
+                    connection.execute(
+                        "SELECT COUNT(*) FROM reports WHERE user_id = ?;", (user_id,)
+                    ).fetchone()[0],
+                    connection.execute(
+                        "SELECT COUNT(*) FROM report_explanations WHERE user_id = ?;",
+                        (user_id,),
+                    ).fetchone()[0],
+                    connection.execute(
+                        "SELECT COUNT(*) FROM test_profiles WHERE user_id = ?;",
+                        (user_id,),
+                    ).fetchone()[0],
+                    connection.execute(
+                        "SELECT COUNT(*) FROM change_log WHERE user_id = ?;", (user_id,)
+                    ).fetchone()[0],
+                    connection.execute(
+                        "SELECT COUNT(*) FROM result_review_events WHERE user_id = ?;",
+                        (user_id,),
+                    ).fetchone()[0],
+                )
+                if any(int(c) > 0 for c in remaining_counts):
+                    raise RuntimeError(
+                        "Clinical deletion verification failed: user clinical records remained."
+                    )
+
+                if operation_id is not None:
+                    op_cursor = connection.execute(
+                        """
+                        UPDATE user_reset_operations
+                        SET status = ?,
+                            phase = ?,
+                            last_failure_code = NULL,
+                            worker_id = NULL,
+                            lease_expires_at = NULL,
+                            updated_at = ?,
+                            completed_at = COALESCE(completed_at, ?)
+                        WHERE operation_id = ? AND user_id = ?;
+                        """,
+                        (
+                            ResetOperationStatus.COMPLETED.value,
+                            ResetOperationPhase.COMPLETED.value,
+                            now_iso,
+                            now_iso,
+                            operation_id,
+                            user_id,
+                        ),
+                    )
+                    if op_cursor.rowcount != 1:
+                        raise ResetOperationNotFoundError(
+                            f"Reset operation '{operation_id}' not found."
+                        )
+                    connection.execute(
+                        "DELETE FROM user_mutation_permits WHERE user_id = ? AND state != 'ACTIVE';",
+                        (user_id,),
+                    )
+                    connection.execute(
+                        """
+                        UPDATE user_mutation_gates
+                        SET admission_closed = 0,
+                            active_operation_id = NULL,
+                            gate_epoch = gate_epoch + 1,
+                            updated_at = ?
+                        WHERE user_id = ?;
+                        """,
+                        (now_iso, user_id),
                     )
                 connection.commit()
             except Exception:
@@ -951,6 +1069,10 @@ class ReportRepository:
                         else None
                     )
                 )
+                clear_lease = target_status in {
+                    ResetOperationStatus.COMPLETED,
+                    ResetOperationStatus.RECOVERY_REQUIRED,
+                }
                 connection.execute(
                     """
                     UPDATE user_reset_operations
@@ -958,6 +1080,8 @@ class ReportRepository:
                         phase = ?,
                         attempt_count = ?,
                         last_failure_code = ?,
+                        worker_id = CASE WHEN ? THEN NULL ELSE worker_id END,
+                        lease_expires_at = CASE WHEN ? THEN NULL ELSE lease_expires_at END,
                         updated_at = ?,
                         completed_at = ?
                     WHERE operation_id = ? AND user_id = ?;
@@ -967,6 +1091,8 @@ class ReportRepository:
                         next_phase.value,
                         next_attempts,
                         next_failure,
+                        1 if clear_lease else 0,
+                        1 if clear_lease else 0,
                         now_iso,
                         next_completed_at,
                         operation_id,
@@ -981,6 +1107,323 @@ class ReportRepository:
                 assert updated_row is not None
                 connection.commit()
                 return _row_to_reset_operation(updated_row)
+            except Exception:
+                connection.rollback()
+                raise
+        finally:
+            connection.close()
+
+    def claim_reset_operation(
+        self,
+        user_id: str,
+        operation_id: str,
+        *,
+        worker_id: str,
+        lease_seconds: float,
+    ) -> tuple[ResetOperationRecord, bool]:
+        """Atomically acquire or renew a durable worker execution lease for an active reset."""
+        connection = open_connection(self.db_path)
+        try:
+            connection.execute("BEGIN IMMEDIATE;")
+            try:
+                now = datetime.datetime.now(datetime.timezone.utc)
+                now_iso = now.isoformat()
+                lease_until_iso = (
+                    now + datetime.timedelta(seconds=max(0.05, lease_seconds))
+                ).isoformat()
+                row = connection.execute(
+                    "SELECT * FROM user_reset_operations "
+                    "WHERE operation_id = ? AND user_id = ?;",
+                    (operation_id, user_id),
+                ).fetchone()
+                if row is None:
+                    raise ResetOperationNotFoundError(
+                        f"Reset operation '{operation_id}' not found."
+                    )
+                current = _row_to_reset_operation(row)
+                if current.status == ResetOperationStatus.COMPLETED:
+                    connection.commit()
+                    return current, False
+
+                cursor = connection.execute(
+                    """
+                    UPDATE user_reset_operations
+                    SET worker_id = ?, lease_expires_at = ?, updated_at = ?
+                    WHERE operation_id = ?
+                      AND user_id = ?
+                      AND status != ?
+                      AND (worker_id IS NULL OR worker_id = ? OR lease_expires_at <= ?);
+                    """,
+                    (
+                        worker_id,
+                        lease_until_iso,
+                        now_iso,
+                        operation_id,
+                        user_id,
+                        ResetOperationStatus.COMPLETED.value,
+                        worker_id,
+                        now_iso,
+                    ),
+                )
+                refreshed = connection.execute(
+                    "SELECT * FROM user_reset_operations "
+                    "WHERE operation_id = ? AND user_id = ?;",
+                    (operation_id, user_id),
+                ).fetchone()
+                assert refreshed is not None
+                connection.commit()
+                return _row_to_reset_operation(refreshed), cursor.rowcount == 1
+            except Exception:
+                connection.rollback()
+                raise
+        finally:
+            connection.close()
+
+    def release_reset_operation_claim(
+        self, user_id: str, operation_id: str, *, worker_id: str
+    ) -> None:
+        """Release a worker execution lease if currently held by worker_id."""
+        connection = open_connection(self.db_path)
+        try:
+            connection.execute("BEGIN IMMEDIATE;")
+            try:
+                now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                connection.execute(
+                    """
+                    UPDATE user_reset_operations
+                    SET worker_id = NULL, lease_expires_at = NULL, updated_at = ?
+                    WHERE operation_id = ? AND user_id = ? AND worker_id = ?;
+                    """,
+                    (now_iso, operation_id, user_id, worker_id),
+                )
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+        finally:
+            connection.close()
+
+    def list_incomplete_reset_operations(self) -> list[ResetOperationRecord]:
+        """List all non-COMPLETED reset operations across users for startup recovery."""
+        connection = open_connection(self.db_path)
+        try:
+            rows = connection.execute(
+                "SELECT * FROM user_reset_operations WHERE status != ? "
+                "ORDER BY created_at ASC, operation_id ASC;",
+                (ResetOperationStatus.COMPLETED.value,),
+            ).fetchall()
+            return [_row_to_reset_operation(r) for r in rows]
+        finally:
+            connection.close()
+
+    # --- Phase 2C: Durable Mutation Gate and In-Flight Permit Coordination ---
+
+    def acquire_mutation_permit(
+        self,
+        user_id: str,
+        operation_name: str,
+        *,
+        worker_id: str,
+        ttl_seconds: float = 60.0,
+    ) -> MutationPermit:
+        """Atomically verify reset admission is open and record an ACTIVE permit."""
+        connection = open_connection(self.db_path)
+        try:
+            connection.execute("BEGIN IMMEDIATE;")
+            try:
+                active_reset = connection.execute(
+                    "SELECT 1 FROM user_reset_operations "
+                    "WHERE user_id = ? AND status != ? LIMIT 1;",
+                    (user_id, ResetOperationStatus.COMPLETED.value),
+                ).fetchone()
+                if active_reset is not None:
+                    raise MutationBlockedByResetDomainError(
+                        "Your workspace data reset is in progress. New changes are temporarily blocked."
+                    )
+
+                now = datetime.datetime.now(datetime.timezone.utc)
+                now_iso = now.isoformat()
+                expires_iso = (
+                    now + datetime.timedelta(seconds=max(0.05, ttl_seconds))
+                ).isoformat()
+
+                connection.execute(
+                    """
+                    INSERT OR IGNORE INTO user_mutation_gates (
+                        user_id, admission_closed, active_operation_id, gate_epoch, closed_at, updated_at
+                    ) VALUES (?, 0, NULL, 1, NULL, ?);
+                    """,
+                    (user_id, now_iso),
+                )
+                gate_row = connection.execute(
+                    "SELECT admission_closed, gate_epoch FROM user_mutation_gates WHERE user_id = ?;",
+                    (user_id,),
+                ).fetchone()
+                if gate_row is None or int(gate_row["admission_closed"]) == 1:
+                    raise MutationBlockedByResetDomainError(
+                        "Your workspace data reset is in progress. New changes are temporarily blocked."
+                    )
+
+                gate_epoch = int(gate_row["gate_epoch"])
+                permit_id = str(uuid.uuid4())
+                connection.execute(
+                    """
+                    INSERT INTO user_mutation_permits (
+                        permit_id, user_id, operation_name, worker_id, gate_epoch,
+                        state, acquired_at, heartbeat_at, expires_at, released_at
+                    ) VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, NULL);
+                    """,
+                    (
+                        permit_id,
+                        user_id,
+                        operation_name,
+                        worker_id,
+                        gate_epoch,
+                        now_iso,
+                        now_iso,
+                        expires_iso,
+                    ),
+                )
+                connection.commit()
+                return MutationPermit(
+                    permit_id=permit_id,
+                    user_id=user_id,
+                    operation_name=operation_name,
+                    worker_id=worker_id,
+                    gate_epoch=gate_epoch,
+                )
+            except Exception:
+                connection.rollback()
+                raise
+        finally:
+            connection.close()
+
+    def verify_mutation_permit_active(self, permit: MutationPermit) -> None:
+        """Verify permit is still ACTIVE, unexpired, and bound to an open matching gate."""
+        connection = open_connection(self.db_path)
+        try:
+            _assert_mutation_permit_active_in_tx(connection, permit.user_id, permit)
+        finally:
+            connection.close()
+
+    def heartbeat_mutation_permit(
+        self, permit: MutationPermit, *, ttl_seconds: float = 60.0
+    ) -> None:
+        """Extend a healthy active permit's lease without reviving an expired permit."""
+        connection = open_connection(self.db_path)
+        try:
+            connection.execute("BEGIN IMMEDIATE;")
+            try:
+                _assert_mutation_permit_active_in_tx(
+                    connection, permit.user_id, permit
+                )
+                now = datetime.datetime.now(datetime.timezone.utc)
+                now_iso = now.isoformat()
+                expires_iso = (
+                    now + datetime.timedelta(seconds=max(0.05, ttl_seconds))
+                ).isoformat()
+                connection.execute(
+                    """
+                    UPDATE user_mutation_permits
+                    SET heartbeat_at = ?, expires_at = ?
+                    WHERE permit_id = ? AND user_id = ? AND state = 'ACTIVE';
+                    """,
+                    (now_iso, expires_iso, permit.permit_id, permit.user_id),
+                )
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+        finally:
+            connection.close()
+
+    def release_mutation_permit(self, permit: MutationPermit) -> None:
+        """Release an ACTIVE permit cleanly; expired permits stay EXPIRED."""
+        connection = open_connection(self.db_path)
+        try:
+            connection.execute("BEGIN IMMEDIATE;")
+            try:
+                now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                connection.execute(
+                    """
+                    UPDATE user_mutation_permits
+                    SET state = 'RELEASED', released_at = ?
+                    WHERE permit_id = ? AND user_id = ? AND state = 'ACTIVE';
+                    """,
+                    (now_iso, permit.permit_id, permit.user_id),
+                )
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+        finally:
+            connection.close()
+
+    def close_mutation_gate(self, user_id: str, operation_id: str) -> int:
+        """Transactionally close mutation admission for user_id and bump gate_epoch if opening."""
+        connection = open_connection(self.db_path)
+        try:
+            connection.execute("BEGIN IMMEDIATE;")
+            try:
+                now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                connection.execute(
+                    """
+                    INSERT OR IGNORE INTO user_mutation_gates (
+                        user_id, admission_closed, active_operation_id, gate_epoch, closed_at, updated_at
+                    ) VALUES (?, 1, ?, 1, ?, ?);
+                    """,
+                    (user_id, operation_id, now_iso, now_iso),
+                )
+                connection.execute(
+                    """
+                    UPDATE user_mutation_gates
+                    SET admission_closed = 1,
+                        active_operation_id = ?,
+                        gate_epoch = CASE WHEN admission_closed = 0 THEN gate_epoch + 1 ELSE gate_epoch END,
+                        closed_at = COALESCE(closed_at, ?),
+                        updated_at = ?
+                    WHERE user_id = ?;
+                    """,
+                    (operation_id, now_iso, now_iso, user_id),
+                )
+                row = connection.execute(
+                    "SELECT gate_epoch FROM user_mutation_gates WHERE user_id = ?;",
+                    (user_id,),
+                ).fetchone()
+                connection.commit()
+                return int(row["gate_epoch"]) if row is not None else 1
+            except Exception:
+                connection.rollback()
+                raise
+        finally:
+            connection.close()
+
+    def count_active_mutation_permits(self, user_id: str) -> int:
+        """Expire abandoned (expires_at <= now) permits safely and return remaining active count."""
+        connection = open_connection(self.db_path)
+        try:
+            connection.execute("BEGIN IMMEDIATE;")
+            try:
+                now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                connection.execute(
+                    """
+                    UPDATE user_mutation_permits
+                    SET state = 'EXPIRED', released_at = ?
+                    WHERE user_id = ? AND state = 'ACTIVE' AND expires_at <= ?;
+                    """,
+                    (now_iso, user_id, now_iso),
+                )
+                count = int(
+                    connection.execute(
+                        """
+                        SELECT COUNT(*) FROM user_mutation_permits
+                        WHERE user_id = ? AND state = 'ACTIVE' AND expires_at > ?;
+                        """,
+                        (user_id, now_iso),
+                    ).fetchone()[0]
+                )
+                connection.commit()
+                return count
             except Exception:
                 connection.rollback()
                 raise
@@ -1208,11 +1651,17 @@ class ReportRepository:
         user_id: str,
         profiles: list[TestProfile],
         transitions: list[TransitionRecord],
+        *,
+        mutation_permit: MutationPermit | None = None,
     ) -> None:
         """Atomically replace all derived profiles and transitions for a user."""
         connection = open_connection(self.db_path)
         try:
-            with connection:
+            connection.execute("BEGIN IMMEDIATE;")
+            try:
+                _assert_mutation_permit_active_in_tx(
+                    connection, user_id, mutation_permit
+                )
                 connection.execute(
                     "DELETE FROM test_profiles WHERE user_id = ?;", (user_id,)
                 )
@@ -1226,6 +1675,13 @@ class ReportRepository:
                     if transition.user_id is None:
                         transition = transition.model_copy(update={"user_id": user_id})
                     _insert_transition_row(connection, transition)
+                _assert_mutation_permit_active_in_tx(
+                    connection, user_id, mutation_permit
+                )
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
         finally:
             connection.close()
 
@@ -1268,7 +1724,11 @@ class ReportRepository:
             connection.close()
 
     def save_explanation_notes(
-        self, user_id: str, notes: list[ExplanationNoteCreate]
+        self,
+        user_id: str,
+        notes: list[ExplanationNoteCreate],
+        *,
+        mutation_permit: MutationPermit | None = None,
     ) -> list[int]:
         """Atomically persist accepted explanation notes with idempotency check."""
         now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -1279,6 +1739,9 @@ class ReportRepository:
             # requests cannot race between the idempotency SELECT and INSERT.
             connection.execute("BEGIN IMMEDIATE;")
             try:
+                _assert_mutation_permit_active_in_tx(
+                    connection, user_id, mutation_permit
+                )
                 for note in notes:
                     if note.user_id != user_id:
                         raise ReportNotFoundError(
@@ -1594,7 +2057,11 @@ class ReportRepository:
             connection.close()
 
     def save_report_explanation(
-        self, user_id: str, note: ReportExplanationCreate
+        self,
+        user_id: str,
+        note: ReportExplanationCreate,
+        *,
+        mutation_permit: MutationPermit | None = None,
     ) -> int:
         """Persist a report-level explanation after verifying ownership of all report IDs."""
         if note.user_id != user_id:
@@ -1605,6 +2072,9 @@ class ReportRepository:
         try:
             connection.execute("BEGIN IMMEDIATE;")
             try:
+                _assert_mutation_permit_active_in_tx(
+                    connection, user_id, mutation_permit
+                )
                 placeholders = ", ".join("?" for _ in owned_check_ids)
                 owned_rows = connection.execute(
                     f"SELECT id FROM reports WHERE user_id = ? AND id IN ({placeholders});",
@@ -2169,6 +2639,7 @@ class ReportRepository:
         parameter_id: str,
         reviewer_note: str = "",
         memory_rebuilder: Any | None = None,
+        mutation_permit: MutationPermit | None = None,
     ) -> tuple[StoredResult, ResultReviewEvent, str]:
         """Atomically confirm a result's parameter_id, audit it, update status, and rebuild memory."""
         catalog_by_id = {
@@ -2179,6 +2650,9 @@ class ReportRepository:
         try:
             connection.execute("BEGIN IMMEDIATE;")
             try:
+                _assert_mutation_permit_active_in_tx(
+                    connection, user_id, mutation_permit
+                )
                 report_row = connection.execute(
                     "SELECT id, user_id, extraction_metadata_json FROM reports WHERE id = ?;",
                     (report_id,),
@@ -2423,7 +2897,58 @@ def _row_to_report_explanation(row: sqlite3.Row) -> StoredReportExplanation:
     )
 
 
+def _assert_mutation_permit_active_in_tx(
+    connection: sqlite3.Connection,
+    user_id: str,
+    permit: MutationPermit | None,
+) -> None:
+    """Verify inside an active write transaction that permit is live and gate is open."""
+    if permit is None:
+        return
+    if permit.user_id != user_id:
+        raise StaleMutationPermitDomainError(
+            "Mutation permit does not match authenticated user."
+        )
+    active_reset = connection.execute(
+        "SELECT 1 FROM user_reset_operations WHERE user_id = ? AND status != ? LIMIT 1;",
+        (user_id, ResetOperationStatus.COMPLETED.value),
+    ).fetchone()
+    if active_reset is not None:
+        raise MutationBlockedByResetDomainError(
+            "Your workspace data reset is in progress. New changes are temporarily blocked."
+        )
+    gate_row = connection.execute(
+        "SELECT admission_closed, gate_epoch FROM user_mutation_gates WHERE user_id = ?;",
+        (user_id,),
+    ).fetchone()
+    if gate_row is not None:
+        if int(gate_row["admission_closed"]) == 1:
+            raise MutationBlockedByResetDomainError(
+                "Your workspace data reset is in progress. New changes are temporarily blocked."
+            )
+        if int(gate_row["gate_epoch"]) != permit.gate_epoch:
+            raise StaleMutationPermitDomainError(
+                "Mutation permit epoch is stale after a reset boundary."
+            )
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    permit_row = connection.execute(
+        "SELECT state, expires_at FROM user_mutation_permits "
+        "WHERE permit_id = ? AND user_id = ?;",
+        (permit.permit_id, user_id),
+    ).fetchone()
+    if (
+        permit_row is None
+        or permit_row["state"] != "ACTIVE"
+        or str(permit_row["expires_at"]) <= now_iso
+    ):
+        raise StaleMutationPermitDomainError(
+            "Mutation permit expired or is no longer active."
+        )
+
+
 def _row_to_reset_operation(row: sqlite3.Row) -> ResetOperationRecord:
+    keys = set(row.keys())
+    lease_raw = row["lease_expires_at"] if "lease_expires_at" in keys else None
     return ResetOperationRecord(
         operation_id=row["operation_id"],
         user_id=row["user_id"],
@@ -2432,6 +2957,10 @@ def _row_to_reset_operation(row: sqlite3.Row) -> ResetOperationRecord:
         phase=ResetOperationPhase(row["phase"]),
         attempt_count=int(row["attempt_count"]),
         last_failure_code=row["last_failure_code"],
+        worker_id=row["worker_id"] if "worker_id" in keys else None,
+        lease_expires_at=(
+            datetime.datetime.fromisoformat(lease_raw) if lease_raw is not None else None
+        ),
         created_at=datetime.datetime.fromisoformat(row["created_at"]),
         updated_at=datetime.datetime.fromisoformat(row["updated_at"]),
         completed_at=(
