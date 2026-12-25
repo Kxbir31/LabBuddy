@@ -28,6 +28,7 @@ from api.schemas.reports import (
     UnparsedRowItem,
 )
 from app.exceptions import (
+    AppError,
     ConflictError,
     PayloadTooLargeError,
     ProcessingError,
@@ -37,17 +38,24 @@ from app.exceptions import (
     classify_sqlite_error,
 )
 from config.settings import Settings
-from database.models import DateSource, StoredReport
+from database.models import DateSource, MutationPermit, StoredReport
 from database.repository import ReportRepository
 from memory.memory_service import rebuild_user_memory
+from services.application.mutation_guard import (
+    async_mutation_permit,
+    map_permit_domain_error,
+    sync_mutation_permit,
+)
 from services.errors import (
     DuplicateReportError,
     InvalidParameterError,
+    MutationBlockedByResetDomainError,
     NotAPdfError,
     ReportNotFoundError,
     ResultNotFoundError,
     ResultResolutionConflictError,
     ScannedPdfError,
+    StaleMutationPermitDomainError,
     UnreadablePdfError,
 )
 from services.ingestion import ingest_report
@@ -68,10 +76,13 @@ class ReportAppService:
         repository: ReportRepository,
         ai_settings: Settings,
         max_upload_size_mb: int,
+        *,
+        permit_ttl_seconds: float = 60.0,
     ) -> None:
         self.repository = repository
         self.ai_settings = ai_settings
         self.max_upload_size_mb = max_upload_size_mb
+        self.permit_ttl_seconds = permit_ttl_seconds
 
     async def upload_report(
         self,
@@ -83,6 +94,30 @@ class ReportAppService:
         safe_filename = Path(upload.filename or "report.pdf").name
         if not safe_filename.lower().endswith(".pdf"):
             raise ProcessingError("Only .pdf laboratory reports are supported.")
+
+        async with async_mutation_permit(
+            self.repository,
+            user_id,
+            "report_upload",
+            ttl_seconds=self.permit_ttl_seconds,
+        ) as permit:
+            return await self._upload_report_with_permit(
+                user_id=user_id,
+                upload=upload,
+                safe_filename=safe_filename,
+                report_date=report_date,
+                permit=permit,
+            )
+
+    async def _upload_report_with_permit(
+        self,
+        *,
+        user_id: str,
+        upload: UploadFile,
+        safe_filename: str,
+        report_date: datetime.date | None,
+        permit: MutationPermit,
+    ) -> ReportUploadData:
 
         max_bytes = self.max_upload_size_mb * BYTES_PER_MEGABYTE
         temp_path: Path | None = None
@@ -159,6 +194,9 @@ class ReportAppService:
                 else (lambda _conn, uid: rebuild_user_memory(self.repository, uid))
             )
             try:
+                self.repository.heartbeat_mutation_permit(
+                    permit, ttl_seconds=self.permit_ttl_seconds
+                )
                 report_id = self.repository.save_report(
                     user_id=user_id,
                     ingested=ingested,
@@ -169,9 +207,19 @@ class ReportAppService:
                     extraction_metadata=extraction_metadata,
                     rebuild_memory=True,
                     memory_rebuilder=rebuilder_hook,
+                    mutation_permit=permit,
                 )
             except DuplicateReportError as exc:
                 raise ConflictError(str(exc)) from exc
+            except (
+                MutationBlockedByResetDomainError,
+                StaleMutationPermitDomainError,
+            ) as exc:
+                mapped = map_permit_domain_error(exc)
+                assert mapped is not None
+                raise mapped from exc
+            except AppError:
+                raise
             except sqlite3.IntegrityError as exc:
                 if "reports.user_id, reports.file_hash" in str(exc):
                     raise ConflictError(
@@ -331,17 +379,51 @@ class ReportAppService:
         self, user_id: str, report_id: int, excluded: bool
     ) -> ReportSummaryItem:
         """Exclude or include an owned report and rebuild derived memory."""
-        self._get_owned_report(user_id, report_id)
-        self.repository.set_report_excluded(report_id, excluded)
-        rebuild_user_memory(self.repository, user_id)
-        updated = self._get_owned_report(user_id, report_id)
-        return self._to_report_summary(updated)
+        with sync_mutation_permit(
+            self.repository,
+            user_id,
+            "report_exclude",
+            ttl_seconds=self.permit_ttl_seconds,
+        ) as permit:
+            self._get_owned_report(user_id, report_id)
+            try:
+                self.repository.set_report_excluded(
+                    report_id, excluded, mutation_permit=permit
+                )
+                rebuild_user_memory(
+                    self.repository, user_id, mutation_permit=permit
+                )
+            except (
+                MutationBlockedByResetDomainError,
+                StaleMutationPermitDomainError,
+            ) as exc:
+                mapped = map_permit_domain_error(exc)
+                assert mapped is not None
+                raise mapped from exc
+            updated = self._get_owned_report(user_id, report_id)
+            return self._to_report_summary(updated)
 
     def delete_report(self, user_id: str, report_id: int) -> None:
         """Delete an owned report (cascading results/notes) and rebuild derived memory."""
-        self._get_owned_report(user_id, report_id)
-        self.repository.delete_report(report_id)
-        rebuild_user_memory(self.repository, user_id)
+        with sync_mutation_permit(
+            self.repository,
+            user_id,
+            "report_delete",
+            ttl_seconds=self.permit_ttl_seconds,
+        ) as permit:
+            self._get_owned_report(user_id, report_id)
+            try:
+                self.repository.delete_report(report_id, mutation_permit=permit)
+                rebuild_user_memory(
+                    self.repository, user_id, mutation_permit=permit
+                )
+            except (
+                MutationBlockedByResetDomainError,
+                StaleMutationPermitDomainError,
+            ) as exc:
+                mapped = map_permit_domain_error(exc)
+                assert mapped is not None
+                raise mapped from exc
 
     # --- Day 3A: Human Review & Parameter Resolution ---
 
@@ -493,20 +575,36 @@ class ReportAppService:
         reviewer_note: str = "",
     ) -> ConfirmParameterResponseData:
         """Explicitly confirm a parameter mapping, audit it, and rebuild memory."""
-        try:
-            updated_res, event, proc_status = self.repository.resolve_result_parameter(
-                user_id=user_id,
-                report_id=report_id,
-                result_id=result_id,
-                parameter_id=parameter_id,
-                reviewer_note=reviewer_note,
-            )
-        except (ReportNotFoundError, ResultNotFoundError) as exc:
-            raise ResourceNotFoundError(str(exc)) from exc
-        except InvalidParameterError as exc:
-            raise ValidationAppError(str(exc)) from exc
-        except ResultResolutionConflictError as exc:
-            raise ConflictError(str(exc)) from exc
+        with sync_mutation_permit(
+            self.repository,
+            user_id,
+            "result_review_resolve",
+            ttl_seconds=self.permit_ttl_seconds,
+        ) as permit:
+            try:
+                updated_res, event, proc_status = (
+                    self.repository.resolve_result_parameter(
+                        user_id=user_id,
+                        report_id=report_id,
+                        result_id=result_id,
+                        parameter_id=parameter_id,
+                        reviewer_note=reviewer_note,
+                        mutation_permit=permit,
+                    )
+                )
+            except (ReportNotFoundError, ResultNotFoundError) as exc:
+                raise ResourceNotFoundError(str(exc)) from exc
+            except InvalidParameterError as exc:
+                raise ValidationAppError(str(exc)) from exc
+            except ResultResolutionConflictError as exc:
+                raise ConflictError(str(exc)) from exc
+            except (
+                MutationBlockedByResetDomainError,
+                StaleMutationPermitDomainError,
+            ) as exc:
+                mapped = map_permit_domain_error(exc)
+                assert mapped is not None
+                raise mapped from exc
 
         report = self._get_owned_report(user_id, report_id)
         hist_count = (

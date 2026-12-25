@@ -132,7 +132,7 @@ def test_v3_fresh_migration_triggers_and_cascade(tmp_path: Path) -> None:
     res1 = repo.get_results_for_report(r1)[0]
 
     with open_connection(db_path) as conn:
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 4
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 5
         assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
 
         # Result from r1 cannot be attached to r2 in review_events.
@@ -182,9 +182,9 @@ def test_v2_to_v3_migration_idempotency_and_rollback(
 
     monkeypatch.undo()
     rep = ensure_schema_and_migrate(db_path)
-    assert (rep.from_version, rep.to_version) == (2, 4)
+    assert (rep.from_version, rep.to_version) == (2, 5)
     rep2 = ensure_schema_and_migrate(db_path)
-    assert (rep2.from_version, rep2.to_version) == (4, 4)
+    assert (rep2.from_version, rep2.to_version) == (5, 5)
 
 
 def test_repository_resolution_immutability_and_error_guards(tmp_path: Path) -> None:

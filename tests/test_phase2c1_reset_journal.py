@@ -118,12 +118,12 @@ def test_fresh_schema_v4_and_v3_to_v4_migration_and_rollback(
 ) -> None:
     """Fresh DB initializes at v4; v3 DB migrates additively; failed migration rolls back safely."""
     # 1) Fresh DB contains user_reset_operations and partial unique index.
-    fresh_db = tmp_path / "fresh_v4.db"
+    fresh_db = tmp_path / "fresh_v5.db"
     rep_fresh = ensure_schema_and_migrate(fresh_db)
-    assert (rep_fresh.from_version, rep_fresh.to_version) == (0, 4)
+    assert (rep_fresh.from_version, rep_fresh.to_version) == (0, 5)
 
     with open_connection(fresh_db) as conn:
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 4
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 5
         indexes = {
             r["name"]
             for r in conn.execute(
@@ -155,15 +155,15 @@ def test_fresh_schema_v4_and_v3_to_v4_migration_and_rollback(
         assert has_tbl is None
         assert conn.execute("SELECT COUNT(*) FROM reports WHERE user_id='u_v3';").fetchone()[0] == 1
 
-    # 3) Restoring DDL migrates v3 -> v4 preserving existing clinical rows; repeat is a no-op.
+    # 3) Restoring DDL migrates v3 -> v5 preserving existing clinical rows; repeat is a no-op.
     monkeypatch.setattr(migrations_mod, "CREATE_USER_RESET_OPERATIONS_INDEXES", orig_indexes)
     rep_mig = ensure_schema_and_migrate(v3_db)
-    assert (rep_mig.from_version, rep_mig.to_version) == (3, 4)
+    assert (rep_mig.from_version, rep_mig.to_version) == (3, 5)
     rep_noop = ensure_schema_and_migrate(v3_db)
-    assert (rep_noop.from_version, rep_noop.to_version) == (4, 4)
+    assert (rep_noop.from_version, rep_noop.to_version) == (5, 5)
 
     with open_connection(v3_db) as conn:
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 4
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 5
         assert conn.execute("SELECT COUNT(*) FROM users WHERE id='u_v3';").fetchone()[0] == 1
         assert conn.execute("SELECT COUNT(*) FROM reports WHERE user_id='u_v3';").fetchone()[0] == 1
         assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
