@@ -23,6 +23,7 @@ from agents.explanation_service import compute_test_context_fingerprint
 from agents.medical_knowledge import get_medical_knowledge, missing_knowledge_notice
 from config.settings import Settings, get_settings
 from database.models import (
+    MutationPermit,
     ReportExplanationCreate,
     StoredReport,
     StoredReportExplanation,
@@ -552,10 +553,11 @@ def generate_report_explanation(
     report_id: int,
     settings: Settings | None = None,
     rebuild_memory: bool = True,
+    mutation_permit: MutationPermit | None = None,
 ) -> PersistedReportExplanationOutcome:
     """Build report context, run Phase 5 ADK + validation pipeline, and persist report note."""
     if rebuild_memory:
-        rebuild_user_memory(repository, user_id)
+        rebuild_user_memory(repository, user_id, mutation_permit=mutation_permit)
 
     active_settings = settings or get_settings()
     context = build_report_analysis_context(repository, user_id, report_id)
@@ -563,6 +565,8 @@ def generate_report_explanation(
         user_id=user_id, tests=context.test_contexts
     )
     pipeline_result = run_explanation_pipeline(pipeline_input, settings=active_settings)
+    if mutation_permit is not None:
+        repository.heartbeat_mutation_permit(mutation_permit)
     structured = _build_structured_report_response(context, pipeline_result)
     validate_structured_report_response(structured, context)
     summary_text = format_report_summary_text(context, structured)
@@ -606,6 +610,7 @@ def generate_report_explanation(
             context_fingerprint=fingerprint,
             model_name=active_settings.model_name,
         ),
+        mutation_permit=mutation_permit,
     )
     stored = repository.get_report_explanation(user_id, note_id)
     assert stored is not None

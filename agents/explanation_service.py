@@ -13,7 +13,11 @@ from agents.explanation_pipeline import (
 from agents.explanation_schemas import ReportExplanationContext, TestExplanationContext
 from agents.narrative_validation_schemas import ValidationStatus
 from config.settings import Settings, get_settings
-from database.models import ExplanationNoteCreate, StoredExplanationNote
+from database.models import (
+    ExplanationNoteCreate,
+    MutationPermit,
+    StoredExplanationNote,
+)
 from database.repository import ReportRepository
 from memory.memory_service import rebuild_user_memory
 
@@ -94,15 +98,20 @@ def generate_and_persist_explanation(
     test_ids: list[str] | None = None,
     settings: Settings | None = None,
     rebuild_memory: bool = True,
+    mutation_permit: MutationPermit | None = None,
 ) -> PersistedExplanationOutcome:
     """Rebuild derived memory if enabled, run explanation pipeline, and persist notes."""
     if rebuild_memory:
-        rebuild_user_memory(repository, user_id)
+        rebuild_user_memory(repository, user_id, mutation_permit=mutation_permit)
     active_settings = settings or get_settings()
     context = build_explanation_context(repository, user_id, test_ids=test_ids)
     result = run_explanation_pipeline(context, settings=active_settings)
+    if mutation_permit is not None:
+        repository.heartbeat_mutation_permit(mutation_permit)
     notes = _build_note_creates(context, result, active_settings)
-    saved_ids = repository.save_explanation_notes(user_id, notes)
+    saved_ids = repository.save_explanation_notes(
+        user_id, notes, mutation_permit=mutation_permit
+    )
     return PersistedExplanationOutcome(
         pipeline_result=result,
         saved_note_ids=saved_ids,

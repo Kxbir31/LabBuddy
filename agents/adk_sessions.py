@@ -8,7 +8,7 @@ subsequent LLM requests (both across turns and within the same Runner invocation
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from google.adk.agents.callback_context import CallbackContext
@@ -425,6 +425,119 @@ class SanitizedSessionService(BaseSessionService):
         if hasattr(self._inner, "get_user_state"):
             return await self._inner.get_user_state(app_name=app_name, user_id=user_id)
         return {}
+
+    async def flush(self) -> None:
+        if hasattr(self._inner, "flush"):
+            await self._inner.flush()
+
+    async def flush_session(self, *, app_name: str, user_id: str, session_id: str) -> None:
+        if hasattr(self._inner, "flush_session"):
+            await self._inner.flush_session(
+                app_name=app_name, user_id=user_id, session_id=session_id
+            )
+
+    async def close(self) -> None:
+        if hasattr(self._inner, "close"):
+            await self._inner.close()
+
+
+class PermitGuardedSessionService(BaseSessionService):
+    """SessionService wrapper verifying an active mutation permit on every mutating write."""
+
+    def __init__(
+        self,
+        inner: BaseSessionService,
+        permit_verifier: Callable[[], Any],
+    ) -> None:
+        self._inner = inner
+        self._permit_verifier = permit_verifier
+
+    @property
+    def inner(self) -> BaseSessionService:
+        """Return the underlying ADK session service."""
+        return self._inner
+
+    async def _assert_permit(self) -> None:
+        import asyncio
+        import inspect
+
+        res = self._permit_verifier()
+        if inspect.isawaitable(res):
+            await res
+
+    @override
+    async def create_session(
+        self,
+        *,
+        app_name: str,
+        user_id: str,
+        state: dict[str, Any] | None = None,
+        session_id: str | None = None,
+    ) -> Session:
+        await self._assert_permit()
+        return await self._inner.create_session(
+            app_name=app_name,
+            user_id=user_id,
+            state=state,
+            session_id=session_id,
+        )
+
+    @override
+    async def get_session(
+        self,
+        *,
+        app_name: str,
+        user_id: str,
+        session_id: str,
+        config: GetSessionConfig | None = None,
+    ) -> Session | None:
+        return await self._inner.get_session(
+            app_name=app_name,
+            user_id=user_id,
+            session_id=session_id,
+            config=config,
+        )
+
+    @override
+    async def list_sessions(
+        self,
+        *,
+        app_name: str,
+        user_id: str | None = None,
+    ) -> ListSessionsResponse:
+        return await self._inner.list_sessions(app_name=app_name, user_id=user_id)
+
+    @override
+    async def delete_session(
+        self,
+        *,
+        app_name: str,
+        user_id: str,
+        session_id: str,
+    ) -> None:
+        await self._assert_permit()
+        await self._inner.delete_session(
+            app_name=app_name,
+            user_id=user_id,
+            session_id=session_id,
+        )
+
+    @override
+    async def append_event(self, session: Session, event: Event) -> Event:
+        await self._assert_permit()
+        return await self._inner.append_event(session, event)
+
+    async def append_events(
+        self, session: Session, events: list[Event]
+    ) -> list[Event]:
+        await self._assert_permit()
+        if hasattr(self._inner, "append_events"):
+            return await self._inner.append_events(session, events)
+        appended: list[Event] = []
+        for ev in events:
+            await self._assert_permit()
+            appended.append(await self._inner.append_event(session, ev))
+        return appended
 
     async def flush(self) -> None:
         if hasattr(self._inner, "flush"):
