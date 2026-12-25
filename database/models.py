@@ -308,6 +308,40 @@ class StoredUser(BaseModel):
     created_at: datetime.datetime
 
 
+class ResetOperationStatus(StrEnum):
+    """Durable state machine statuses for user-data reset operations."""
+
+    REQUESTED = "REQUESTED"
+    CHAT_DELETE_PENDING = "CHAT_DELETE_PENDING"
+    CLINICAL_DELETE_PENDING = "CLINICAL_DELETE_PENDING"
+    RECOVERY_REQUIRED = "RECOVERY_REQUIRED"
+    COMPLETED = "COMPLETED"
+
+
+class ResetOperationPhase(StrEnum):
+    """Last entered reset phase retained across RECOVERY_REQUIRED transitions."""
+
+    REQUESTED = "REQUESTED"
+    CHAT_DELETE = "CHAT_DELETE"
+    CLINICAL_DELETE = "CLINICAL_DELETE"
+    COMPLETED = "COMPLETED"
+
+
+class ResetOperationRecord(BaseModel):
+    """Durable journal record tracking a single user-data reset operation."""
+
+    operation_id: str
+    user_id: str
+    idempotency_key: str
+    status: ResetOperationStatus
+    phase: ResetOperationPhase
+    attempt_count: int = 0
+    last_failure_code: str | None = None
+    created_at: datetime.datetime
+    updated_at: datetime.datetime
+    completed_at: datetime.datetime | None = None
+
+
 class StoredSession(BaseModel):
     """Database record for an authenticated user session."""
 

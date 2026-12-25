@@ -64,3 +64,18 @@ class UserDataResetData(BaseModel):
     reset_completed: bool
     account_retained: bool
     other_sessions_revoked: bool
+
+
+class ResetOperationStatusData(BaseModel):
+    """Read-only status view of an owned durable reset-operation journal record."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    operation_id: str
+    status: str
+    phase: str
+    attempt_count: int
+    last_failure_code: str | None = None
+    created_at: datetime.datetime
+    updated_at: datetime.datetime
+    completed_at: datetime.datetime | None = None

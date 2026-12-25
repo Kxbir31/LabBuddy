@@ -15,6 +15,7 @@ from services.application.auth_service import AuthRateLimiter, AuthService
 from services.application.chat_service import LongitudinalChatService
 from services.application.explanation_app_service import ExplanationAppService
 from services.application.report_service import ReportAppService
+from services.application.reset_journal_service import ResetJournalService
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -85,6 +86,13 @@ def get_report_app_service(
         ai_settings=ai_settings,
         max_upload_size_mb=app_settings.max_upload_size_mb,
     )
+
+
+def get_reset_journal_service(
+    repository: ReportRepository = Depends(get_repository),
+) -> ResetJournalService:
+    """Provide ResetJournalService for durable reset-operation status tracking."""
+    return ResetJournalService(repository=repository)
 
 
 def get_explanation_app_service(

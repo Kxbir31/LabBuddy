@@ -4,6 +4,7 @@ import datetime
 import json
 import logging
 import sqlite3
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,9 @@ from database.models import (
     ParameterAliasEntry,
     ParameterRegistryEntry,
     ReportExplanationCreate,
+    ResetOperationPhase,
+    ResetOperationRecord,
+    ResetOperationStatus,
     ResultReviewEvent,
     ReviewQueueItem,
     StoredExplanationNote,
@@ -38,6 +42,8 @@ from services.errors import (
     DuplicateReportError,
     InvalidParameterError,
     ReportNotFoundError,
+    ResetOperationActiveError,
+    ResetOperationNotFoundError,
     ResultNotFoundError,
     ResultResolutionConflictError,
 )
@@ -763,6 +769,218 @@ class ReportRepository:
                         (revoked_at, user_id, keep_token_hash),
                     )
                 connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+        finally:
+            connection.close()
+
+    # --- Phase 2C.1: Durable Reset Operation Journal ---
+
+    def create_or_get_reset_operation(
+        self, user_id: str, idempotency_key: str
+    ) -> tuple[ResetOperationRecord, bool]:
+        """Atomically create a REQUESTED reset operation or return existing by idempotency key.
+
+        Enforces one active (non-COMPLETED) reset operation per user via both a
+        transactional check and the SQLite partial unique index.
+        """
+        connection = open_connection(self.db_path)
+        try:
+            connection.execute("BEGIN IMMEDIATE;")
+            try:
+                existing = connection.execute(
+                    "SELECT * FROM user_reset_operations "
+                    "WHERE user_id = ? AND idempotency_key = ?;",
+                    (user_id, idempotency_key),
+                ).fetchone()
+                if existing is not None:
+                    connection.commit()
+                    return _row_to_reset_operation(existing), False
+
+                active = connection.execute(
+                    "SELECT operation_id FROM user_reset_operations "
+                    "WHERE user_id = ? AND status != ?;",
+                    (user_id, ResetOperationStatus.COMPLETED.value),
+                ).fetchone()
+                if active is not None:
+                    raise ResetOperationActiveError(
+                        "An active reset operation already exists for this user."
+                    )
+
+                operation_id = str(uuid.uuid4())
+                now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                try:
+                    connection.execute(
+                        """
+                        INSERT INTO user_reset_operations (
+                            operation_id, user_id, idempotency_key, status, phase,
+                            attempt_count, last_failure_code, created_at, updated_at, completed_at
+                        ) VALUES (?, ?, ?, ?, ?, 0, NULL, ?, ?, NULL);
+                        """,
+                        (
+                            operation_id,
+                            user_id,
+                            idempotency_key,
+                            ResetOperationStatus.REQUESTED.value,
+                            ResetOperationPhase.REQUESTED.value,
+                            now_iso,
+                            now_iso,
+                        ),
+                    )
+                except sqlite3.IntegrityError as exc:
+                    retry_existing = connection.execute(
+                        "SELECT * FROM user_reset_operations "
+                        "WHERE user_id = ? AND idempotency_key = ?;",
+                        (user_id, idempotency_key),
+                    ).fetchone()
+                    if retry_existing is not None:
+                        connection.commit()
+                        return _row_to_reset_operation(retry_existing), False
+                    retry_active = connection.execute(
+                        "SELECT operation_id FROM user_reset_operations "
+                        "WHERE user_id = ? AND status != ?;",
+                        (user_id, ResetOperationStatus.COMPLETED.value),
+                    ).fetchone()
+                    if retry_active is not None:
+                        raise ResetOperationActiveError(
+                            "An active reset operation already exists for this user."
+                        ) from exc
+                    raise
+
+                row = connection.execute(
+                    "SELECT * FROM user_reset_operations WHERE operation_id = ? AND user_id = ?;",
+                    (operation_id, user_id),
+                ).fetchone()
+                assert row is not None
+                connection.commit()
+                return _row_to_reset_operation(row), True
+            except Exception:
+                connection.rollback()
+                raise
+        finally:
+            connection.close()
+
+    def get_reset_operation(
+        self, user_id: str, operation_id: str
+    ) -> ResetOperationRecord | None:
+        """Return a reset operation scoped strictly to user_id, or None."""
+        connection = open_connection(self.db_path)
+        try:
+            row = connection.execute(
+                "SELECT * FROM user_reset_operations "
+                "WHERE operation_id = ? AND user_id = ?;",
+                (operation_id, user_id),
+            ).fetchone()
+            return _row_to_reset_operation(row) if row is not None else None
+        finally:
+            connection.close()
+
+    def get_active_reset_operation(
+        self, user_id: str
+    ) -> ResetOperationRecord | None:
+        """Return the active (non-COMPLETED) reset operation for user_id, or None."""
+        connection = open_connection(self.db_path)
+        try:
+            row = connection.execute(
+                "SELECT * FROM user_reset_operations "
+                "WHERE user_id = ? AND status != ? "
+                "ORDER BY created_at DESC, operation_id DESC LIMIT 1;",
+                (user_id, ResetOperationStatus.COMPLETED.value),
+            ).fetchone()
+            return _row_to_reset_operation(row) if row is not None else None
+        finally:
+            connection.close()
+
+    def transition_reset_operation(
+        self,
+        user_id: str,
+        operation_id: str,
+        target_status: ResetOperationStatus,
+        *,
+        transition_validator: Callable[
+            [ResetOperationRecord, ResetOperationStatus], ResetOperationPhase
+        ],
+        increment_attempt: bool = False,
+        failure_code: str | None = None,
+    ) -> ResetOperationRecord:
+        """Atomically validate and apply a reset operation state transition inside BEGIN IMMEDIATE."""
+        connection = open_connection(self.db_path)
+        try:
+            connection.execute("BEGIN IMMEDIATE;")
+            try:
+                row = connection.execute(
+                    "SELECT * FROM user_reset_operations "
+                    "WHERE operation_id = ? AND user_id = ?;",
+                    (operation_id, user_id),
+                ).fetchone()
+                if row is None:
+                    raise ResetOperationNotFoundError(
+                        f"Reset operation '{operation_id}' not found."
+                    )
+
+                current = _row_to_reset_operation(row)
+                next_phase = transition_validator(current, target_status)
+
+                # Repeated same-status transition with no new metadata is an idempotent no-op.
+                if (
+                    target_status == current.status
+                    and failure_code is None
+                    and not increment_attempt
+                ):
+                    connection.commit()
+                    return current
+
+                now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                next_attempts = current.attempt_count + (1 if increment_attempt else 0)
+                next_failure = (
+                    failure_code
+                    if failure_code is not None
+                    else (
+                        None
+                        if target_status == ResetOperationStatus.COMPLETED
+                        else current.last_failure_code
+                    )
+                )
+                next_completed_at = (
+                    current.completed_at.isoformat()
+                    if current.completed_at is not None
+                    else (
+                        now_iso
+                        if target_status == ResetOperationStatus.COMPLETED
+                        else None
+                    )
+                )
+                connection.execute(
+                    """
+                    UPDATE user_reset_operations
+                    SET status = ?,
+                        phase = ?,
+                        attempt_count = ?,
+                        last_failure_code = ?,
+                        updated_at = ?,
+                        completed_at = ?
+                    WHERE operation_id = ? AND user_id = ?;
+                    """,
+                    (
+                        target_status.value,
+                        next_phase.value,
+                        next_attempts,
+                        next_failure,
+                        now_iso,
+                        next_completed_at,
+                        operation_id,
+                        user_id,
+                    ),
+                )
+                updated_row = connection.execute(
+                    "SELECT * FROM user_reset_operations "
+                    "WHERE operation_id = ? AND user_id = ?;",
+                    (operation_id, user_id),
+                ).fetchone()
+                assert updated_row is not None
+                connection.commit()
+                return _row_to_reset_operation(updated_row)
             except Exception:
                 connection.rollback()
                 raise
@@ -2202,4 +2420,23 @@ def _row_to_report_explanation(row: sqlite3.Row) -> StoredReportExplanation:
         model_name=row["model_name"],
         schema_version=row["schema_version"],
         created_at=datetime.datetime.fromisoformat(row["created_at"]),
+    )
+
+
+def _row_to_reset_operation(row: sqlite3.Row) -> ResetOperationRecord:
+    return ResetOperationRecord(
+        operation_id=row["operation_id"],
+        user_id=row["user_id"],
+        idempotency_key=row["idempotency_key"],
+        status=ResetOperationStatus(row["status"]),
+        phase=ResetOperationPhase(row["phase"]),
+        attempt_count=int(row["attempt_count"]),
+        last_failure_code=row["last_failure_code"],
+        created_at=datetime.datetime.fromisoformat(row["created_at"]),
+        updated_at=datetime.datetime.fromisoformat(row["updated_at"]),
+        completed_at=(
+            datetime.datetime.fromisoformat(row["completed_at"])
+            if row["completed_at"] is not None
+            else None
+        ),
     )

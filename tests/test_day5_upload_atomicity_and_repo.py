@@ -159,7 +159,7 @@ def test_save_report_with_rebuild_memory_is_single_transaction_and_rolls_back(
 
     conn = open_connection(db_path)
     try:
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 3
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 4
         assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
     finally:
         conn.close()
