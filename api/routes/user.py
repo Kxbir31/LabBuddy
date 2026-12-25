@@ -1,6 +1,7 @@
-"""Authenticated user workspace management routes (data reset & reset-operation status)."""
+"""Authenticated user workspace management routes (recoverable reset & operation status)."""
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header, status
+from fastapi.responses import JSONResponse
 
 from api.schemas.auth import (
     ResetOperationStatusData,
@@ -31,6 +32,24 @@ def _to_status_data(record: ResetOperationRecord) -> ResetOperationStatusData:
         created_at=record.created_at,
         updated_at=record.updated_at,
         completed_at=record.completed_at,
+    )
+
+
+def _format_reset_response(data: UserDataResetData) -> JSONResponse | ApiResponse[UserDataResetData]:
+    if not data.reset_completed:
+        payload = ApiResponse[UserDataResetData](
+            success=True,
+            data=data,
+            message="Workspace data reset is in progress.",
+        )
+        return JSONResponse(
+            status_code=status.HTTP_202_ACCEPTED,
+            content=payload.model_dump(mode="json"),
+        )
+    return ApiResponse[UserDataResetData](
+        success=True,
+        data=data,
+        message="All LabBuddy workspace data has been permanently deleted.",
     )
 
 
@@ -69,26 +88,39 @@ def get_reset_operation_status(
     )
 
 
-@router.delete("/data", response_model=ApiResponse[UserDataResetData])
-async def reset_user_data(
-    payload: UserDataResetRequest,
+@router.post(
+    "/data/reset-operations/{operation_id}/retry",
+    response_model=ApiResponse[UserDataResetData],
+)
+async def retry_reset_operation(
+    operation_id: str,
     current_user: StoredUser = Depends(get_current_user),
     current_token: str = Depends(get_current_token),
     auth_service: AuthService = Depends(get_auth_service),
-) -> ApiResponse[UserDataResetData]:
+) -> JSONResponse | ApiResponse[UserDataResetData]:
+    """Resume an owned incomplete reset operation forward from its persisted phase."""
+    data = await auth_service.retry_user_data_reset(
+        user_id=current_user.id,
+        operation_id=operation_id,
+        current_token=current_token,
+    )
+    return _format_reset_response(data)
+
+
+@router.delete("/data", response_model=ApiResponse[UserDataResetData])
+async def reset_user_data(
+    payload: UserDataResetRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    current_user: StoredUser = Depends(get_current_user),
+    current_token: str = Depends(get_current_token),
+    auth_service: AuthService = Depends(get_auth_service),
+) -> JSONResponse | ApiResponse[UserDataResetData]:
     """Permanently delete all chat sessions, reports, results, memory, and explanations for the caller."""
-    await auth_service.reset_user_data(
+    data = await auth_service.reset_user_data(
         user_id=current_user.id,
         current_token=current_token,
         confirm=payload.confirm,
         confirmation_phrase=payload.confirmation_phrase,
+        idempotency_key=idempotency_key,
     )
-    return ApiResponse[UserDataResetData](
-        success=True,
-        data=UserDataResetData(
-            reset_completed=True,
-            account_retained=True,
-            other_sessions_revoked=True,
-        ),
-        message="All LabBuddy workspace data has been permanently deleted.",
-    )
+    return _format_reset_response(data)

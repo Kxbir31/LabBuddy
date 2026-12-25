@@ -13,16 +13,16 @@ from collections import deque
 
 from google.adk.sessions import BaseSessionService
 
-from agents.longitudinal_chat_agent import CHAT_APP_NAME
+from api.schemas.auth import UserDataResetData
 from app.exceptions import (
     AuthenticationError,
     ConflictError,
     RateLimitError,
-    StorageOperationError,
     ValidationAppError,
 )
 from database.models import StoredUser
 from database.repository import ReportRepository
+from services.application.reset_orchestrator import ResetOrchestrator
 
 logger = logging.getLogger(__name__)
 
@@ -79,10 +79,15 @@ class AuthService:
         repository: ReportRepository,
         session_ttl_hours: int = 24,
         session_service: BaseSessionService | None = None,
+        reset_orchestrator: ResetOrchestrator | None = None,
     ) -> None:
         self.repository = repository
         self.session_ttl_hours = session_ttl_hours
         self.session_service = session_service
+        self.reset_orchestrator = reset_orchestrator or ResetOrchestrator(
+            repository=repository,
+            session_service=session_service,
+        )
 
     def register(
         self, email: str, password: str, full_name: str
@@ -157,57 +162,31 @@ class AuthService:
         *,
         confirm: bool,
         confirmation_phrase: str,
-    ) -> None:
-        """Delete user chat sessions first, then atomically delete clinical data."""
+        idempotency_key: str | None = None,
+    ) -> UserDataResetData:
+        """Execute recoverable dual-DB workspace data reset with journal & mutation gates."""
         if not confirm or confirmation_phrase.strip() != "DELETE MY DATA":
             raise ValidationAppError(
                 "Explicit confirmation and typed phrase 'DELETE MY DATA' are required."
             )
+        return await self.reset_orchestrator.execute_reset(
+            user_id=user_id,
+            keep_token_hash=hash_session_token(current_token.strip()),
+            idempotency_key=idempotency_key,
+        )
 
-        if self.session_service is not None:
-            try:
-                listed = await self.session_service.list_sessions(
-                    app_name=CHAT_APP_NAME,
-                    user_id=user_id,
-                )
-                for sess in listed.sessions:
-                    await self.session_service.delete_session(
-                        app_name=CHAT_APP_NAME,
-                        user_id=user_id,
-                        session_id=sess.id,
-                    )
-                remaining = await self.session_service.list_sessions(
-                    app_name=CHAT_APP_NAME,
-                    user_id=user_id,
-                )
-                if remaining.sessions:
-                    raise RuntimeError("Chat sessions remained after deletion.")
-            except Exception as exc:
-                logger.error(
-                    "Chat session deletion failed during user data reset (user_id=%s): %s",
-                    user_id,
-                    type(exc).__name__,
-                )
-                raise StorageOperationError(
-                    "Unable to delete conversation history right now. Clinical data was not modified; please try again.",
-                    error_code="chat_deletion_failed",
-                ) from exc
-
-        try:
-            self.repository.delete_all_user_data(
-                user_id,
-                keep_token_hash=hash_session_token(current_token.strip()),
-            )
-        except Exception as exc:
-            logger.error(
-                "Clinical data deletion failed during user data reset (user_id=%s): %s",
-                user_id,
-                type(exc).__name__,
-            )
-            raise StorageOperationError(
-                "Conversation history was deleted, but clinical data deletion failed. Please retry.",
-                error_code="clinical_deletion_failed",
-            ) from exc
+    async def retry_user_data_reset(
+        self,
+        user_id: str,
+        operation_id: str,
+        current_token: str,
+    ) -> UserDataResetData:
+        """Resume an owned incomplete reset operation forward from its persisted phase."""
+        return await self.reset_orchestrator.retry_operation(
+            user_id=user_id,
+            operation_id=operation_id,
+            keep_token_hash=hash_session_token(current_token.strip()),
+        )
 
     def _issue_session(self, user_id: str) -> tuple[str, datetime.datetime]:
         token = secrets.token_urlsafe(32)

@@ -16,6 +16,7 @@ from google.adk.sessions.base_session_service import GetSessionConfig
 from agents.adk_sessions import (
     SAFE_OVERRIDES_KEY,
     TRUSTED_MODEL_EVENT_IDS_KEY,
+    PermitGuardedSessionService,
     SanitizedSessionService,
     get_safe_overrides,
     get_trusted_model_event_ids,
@@ -51,6 +52,14 @@ from app.exceptions import (
 from config.settings import Settings
 from database.repository import ReportRepository
 from memory.query_service import LongitudinalQueryService
+from services.application.mutation_guard import (
+    async_mutation_permit,
+    map_permit_domain_error,
+)
+from services.errors import (
+    MutationBlockedByResetDomainError,
+    StaleMutationPermitDomainError,
+)
 
 CHAT_TURN_TIMEOUT_SECONDS = 45.0
 logger = logging.getLogger(__name__)
@@ -182,6 +191,7 @@ class LongitudinalChatService:
         ai_settings: Settings,
         agent_builder: Callable[..., LlmAgent] | None = None,
         timeout_seconds: float | None = None,
+        permit_ttl_seconds: float = 60.0,
     ) -> None:
         self.repository = repository
         self.query_service = LongitudinalQueryService(repository)
@@ -202,21 +212,42 @@ class LongitudinalChatService:
             if timeout_seconds is not None
             else ai_settings.chat_turn_timeout_seconds
         )
+        self.permit_ttl_seconds = permit_ttl_seconds
 
     async def create_session(self, user_id: str) -> ChatSessionSummary:
         """Create a new persistent ADK conversation session bound to user_id."""
-        session = await self.session_service.create_session(
-            app_name=CHAT_APP_NAME,
-            user_id=user_id,
-        )
-        return ChatSessionSummary(
-            session_id=session.id,
-            updated_at=datetime.datetime.fromtimestamp(
-                session.last_update_time, tz=datetime.timezone.utc
-            ),
-            message_count=0,
-            preview="",
-        )
+        async with async_mutation_permit(
+            self.repository,
+            user_id,
+            "chat_create_session",
+            ttl_seconds=self.permit_ttl_seconds,
+        ) as permit:
+            guarded = PermitGuardedSessionService(
+                self.session_service,
+                lambda: asyncio.to_thread(
+                    self.repository.verify_mutation_permit_active, permit
+                ),
+            )
+            try:
+                session = await guarded.create_session(
+                    app_name=CHAT_APP_NAME,
+                    user_id=user_id,
+                )
+            except (
+                MutationBlockedByResetDomainError,
+                StaleMutationPermitDomainError,
+            ) as exc:
+                mapped = map_permit_domain_error(exc)
+                assert mapped is not None
+                raise mapped from exc
+            return ChatSessionSummary(
+                session_id=session.id,
+                updated_at=datetime.datetime.fromtimestamp(
+                    session.last_update_time, tz=datetime.timezone.utc
+                ),
+                message_count=0,
+                preview="",
+            )
 
     async def list_sessions(self, user_id: str) -> list[ChatSessionSummary]:
         """List all conversation sessions owned by user_id."""
@@ -274,18 +305,38 @@ class LongitudinalChatService:
 
     async def delete_session(self, user_id: str, session_id: str) -> None:
         """Delete an owned conversation session without touching laboratory data."""
-        session = await self.session_service.get_session(
-            app_name=CHAT_APP_NAME,
-            user_id=user_id,
-            session_id=session_id,
-        )
-        if session is None:
-            raise ResourceNotFoundError(f"Chat session '{session_id}' not found.")
-        await self.session_service.delete_session(
-            app_name=CHAT_APP_NAME,
-            user_id=user_id,
-            session_id=session_id,
-        )
+        async with async_mutation_permit(
+            self.repository,
+            user_id,
+            "chat_delete_session",
+            ttl_seconds=self.permit_ttl_seconds,
+        ) as permit:
+            session = await self.session_service.get_session(
+                app_name=CHAT_APP_NAME,
+                user_id=user_id,
+                session_id=session_id,
+            )
+            if session is None:
+                raise ResourceNotFoundError(f"Chat session '{session_id}' not found.")
+            guarded = PermitGuardedSessionService(
+                self.session_service,
+                lambda: asyncio.to_thread(
+                    self.repository.verify_mutation_permit_active, permit
+                ),
+            )
+            try:
+                await guarded.delete_session(
+                    app_name=CHAT_APP_NAME,
+                    user_id=user_id,
+                    session_id=session_id,
+                )
+            except (
+                MutationBlockedByResetDomainError,
+                StaleMutationPermitDomainError,
+            ) as exc:
+                mapped = map_permit_domain_error(exc)
+                assert mapped is not None
+                raise mapped from exc
 
     async def send_message(
         self, user_id: str, session_id: str, message: str
@@ -295,196 +346,184 @@ class LongitudinalChatService:
         if not cleaned:
             raise ValidationAppError("Message cannot be empty.")
 
-        session = await self.session_service.get_session(
-            app_name=CHAT_APP_NAME,
-            user_id=user_id,
-            session_id=session_id,
-        )
-        if session is None:
-            raise ResourceNotFoundError(f"Chat session '{session_id}' not found.")
+        async with async_mutation_permit(
+            self.repository,
+            user_id,
+            "chat_send_message",
+            ttl_seconds=self.permit_ttl_seconds,
+        ) as permit:
+            session = await self.session_service.get_session(
+                app_name=CHAT_APP_NAME,
+                user_id=user_id,
+                session_id=session_id,
+            )
+            if session is None:
+                raise ResourceNotFoundError(f"Chat session '{session_id}' not found.")
 
-        validated_reply_sink: list[ValidatedReply] = []
-        try:
-            raw_reply, tool_trace = await asyncio.wait_for(
-                run_chat_turn(
-                    repository=self.repository,
-                    query_service=self.query_service,
-                    session_service=self.session_service,
-                    user_id=user_id,
-                    session_id=session_id,
-                    user_message=cleaned,
-                    settings=self.ai_settings,
-                    agent_builder=self.agent_builder,
-                    validated_reply_sink=validated_reply_sink,
+            guarded_session_service = PermitGuardedSessionService(
+                self.session_service,
+                lambda: asyncio.to_thread(
+                    self.repository.verify_mutation_permit_active, permit
                 ),
-                timeout=self.timeout_seconds,
             )
-        except ChatAgentConfigurationError as exc:
-            raise ProviderConfigurationError(
-                "Conversational assistant is not configured right now."
-            ) from exc
-        except StaleSessionError as exc:
-            raise ConflictError(
-                "Conversation was updated by another request; please retry your message."
-            ) from exc
-        except asyncio.TimeoutError as exc:
-            raise ProviderTimeoutError(
-                "Conversational request timed out. Your prior messages remain saved."
-            ) from exc
-        except sqlite3.Error as exc:
-            classified_db = classify_sqlite_error(exc)
-            if classified_db is not None:
-                logger.warning(
-                    "Conversational turn storage error for session=%s: category=%s",
-                    session_id,
-                    classified_db.error_code,
-                )
-                raise classified_db from exc
-            raise
-        except AppError:
-            raise
-        except Exception as exc:
-            classified_llm = classify_llm_error(exc)
-            if classified_llm is not None:
-                logger.warning(
-                    "Conversational provider error for session=%s: category=%s error=%s",
-                    session_id,
-                    classified_llm.error_code,
-                    type(exc).__name__,
-                )
-                raise classified_llm from exc
-            logger.warning(
-                "Conversational turn failed for session=%s: %s",
-                session_id,
-                type(exc).__name__,
-            )
-            raise ProcessingError(
-                "Unable to process your question right now. Your prior messages remain saved."
-            ) from exc
-
-        if not raw_reply:
-            raise ProcessingError(
-                "The assistant returned an empty response. Your prior messages remain saved.",
-                error_code="EMPTY_MODEL_RESPONSE",
-            )
-
-        registry_entries = self.repository.get_active_catalog_entries(active_only=False)
-        grounding = validate_chat_response(
-            raw_reply,
-            tool_trace,
-            user_message=cleaned,
-            registry_entries=registry_entries,
-        )
-
-        # Persist explicit trust/override decisions using raw session state while
-        # keeping all unapproved model text fail-closed in sanitized history.
-        refreshed = await self._raw_session_service.get_session(
-            app_name=CHAT_APP_NAME,
-            user_id=user_id,
-            session_id=session_id,
-        )
-        if refreshed is None or not refreshed.events:
-            raise ProcessingError(
-                "Unable to verify conversation state safely. Please retry your message."
-            )
-
-        last_user_idx = _last_user_text_index(refreshed.events)
-        turn_events = refreshed.events[last_user_idx + 1 :]
-        turn_model_text_events = [
-            ev
-            for ev in turn_events
-            if ev.content
-            and ev.content.role == "model"
-            and ev.content.parts
-            and any(
-                getattr(p, "text", None) and p.text.strip() for p in ev.content.parts
-            )
-        ]
-
-        if grounding.status == "VALID":
-            existing_trusted = get_trusted_model_event_ids(refreshed.state)
-            existing_overrides = get_safe_overrides(refreshed.state)
-            validated_reply = (
-                validated_reply_sink[0] if len(validated_reply_sink) == 1 else None
-            )
-            approved_in_turn = _verify_validated_reply_provenance(
-                validated_reply,
-                raw_reply,
-                turn_events,
-                existing_overrides,
-            )
-            if not approved_in_turn:
-                raise ProcessingError(
-                    "Unable to verify approved assistant response. Please retry your message."
-                )
-            new_trusted = sorted(
-                (existing_trusted | set(approved_in_turn)) - set(existing_overrides.keys())
-            )
-            state_delta: dict[str, Any] = {TRUSTED_MODEL_EVENT_IDS_KEY: new_trusted}
+            validated_reply_sink: list[ValidatedReply] = []
             try:
-                await self.session_service.append_event(
-                    refreshed,
-                    Event(
-                        author="system",
-                        actions=EventActions(state_delta=state_delta),
+                raw_reply, tool_trace = await asyncio.wait_for(
+                    run_chat_turn(
+                        repository=self.repository,
+                        query_service=self.query_service,
+                        session_service=guarded_session_service,
+                        user_id=user_id,
+                        session_id=session_id,
+                        user_message=cleaned,
+                        settings=self.ai_settings,
+                        agent_builder=self.agent_builder,
+                        validated_reply_sink=validated_reply_sink,
                     ),
+                    timeout=self.timeout_seconds,
                 )
+            except (
+                MutationBlockedByResetDomainError,
+                StaleMutationPermitDomainError,
+            ) as exc:
+                mapped = map_permit_domain_error(exc)
+                assert mapped is not None
+                raise mapped from exc
+            except ChatAgentConfigurationError as exc:
+                raise ProviderConfigurationError(
+                    "Conversational assistant is not configured right now."
+                ) from exc
             except StaleSessionError as exc:
                 raise ConflictError(
                     "Conversation was updated by another request; please retry your message."
+                ) from exc
+            except asyncio.TimeoutError as exc:
+                raise ProviderTimeoutError(
+                    "Conversational request timed out. Your prior messages remain saved."
                 ) from exc
             except sqlite3.Error as exc:
                 classified_db = classify_sqlite_error(exc)
                 if classified_db is not None:
                     logger.warning(
-                        "Failed to persist trusted event IDs for session=%s: category=%s",
+                        "Conversational turn storage error for session=%s: category=%s",
                         session_id,
                         classified_db.error_code,
                     )
                     raise classified_db from exc
                 raise
+            except AppError:
+                raise
             except Exception as exc:
+                classified_llm = classify_llm_error(exc)
+                if classified_llm is not None:
+                    logger.warning(
+                        "Conversational provider error for session=%s: category=%s error=%s",
+                        session_id,
+                        classified_llm.error_code,
+                        type(exc).__name__,
+                    )
+                    raise classified_llm from exc
                 logger.warning(
-                    "Failed to persist trusted event IDs for session=%s: %s",
+                    "Conversational turn failed for session=%s: %s",
                     session_id,
                     type(exc).__name__,
                 )
                 raise ProcessingError(
-                    "Unable to save verified conversation state. Please retry your message."
+                    "Unable to process your question right now. Your prior messages remain saved."
                 ) from exc
-        else:
-            if turn_model_text_events:
-                overrides = dict(get_safe_overrides(refreshed.state))
-                pure_text_turn_events = [
-                    ev
-                    for ev in turn_model_text_events
-                    if not ev.get_function_calls() and not ev.get_function_responses()
-                ]
-                target_override_ev = (
-                    pure_text_turn_events[-1]
-                    if pure_text_turn_events
-                    else turn_model_text_events[-1]
+
+            if not raw_reply:
+                raise ProcessingError(
+                    "The assistant returned an empty response. Your prior messages remain saved.",
+                    error_code="EMPTY_MODEL_RESPONSE",
                 )
-                for ev in turn_model_text_events:
-                    overrides[ev.id] = (
-                        grounding.safe_response if ev.id == target_override_ev.id else ""
+
+            try:
+                await asyncio.to_thread(
+                    self.repository.heartbeat_mutation_permit,
+                    permit,
+                    ttl_seconds=self.permit_ttl_seconds,
+                )
+            except (
+                MutationBlockedByResetDomainError,
+                StaleMutationPermitDomainError,
+            ) as exc:
+                mapped = map_permit_domain_error(exc)
+                assert mapped is not None
+                raise mapped from exc
+
+            registry_entries = self.repository.get_active_catalog_entries(
+                active_only=False
+            )
+            grounding = validate_chat_response(
+                raw_reply,
+                tool_trace,
+                user_message=cleaned,
+                registry_entries=registry_entries,
+            )
+
+            # Persist explicit trust/override decisions using raw session state while
+            # keeping all unapproved model text fail-closed in sanitized history.
+            refreshed = await self._raw_session_service.get_session(
+                app_name=CHAT_APP_NAME,
+                user_id=user_id,
+                session_id=session_id,
+            )
+            if refreshed is None or not refreshed.events:
+                raise ProcessingError(
+                    "Unable to verify conversation state safely. Please retry your message."
+                )
+
+            last_user_idx = _last_user_text_index(refreshed.events)
+            turn_events = refreshed.events[last_user_idx + 1 :]
+            turn_model_text_events = [
+                ev
+                for ev in turn_events
+                if ev.content
+                and ev.content.role == "model"
+                and ev.content.parts
+                and any(
+                    getattr(p, "text", None) and p.text.strip()
+                    for p in ev.content.parts
+                )
+            ]
+
+            if grounding.status == "VALID":
+                existing_trusted = get_trusted_model_event_ids(refreshed.state)
+                existing_overrides = get_safe_overrides(refreshed.state)
+                validated_reply = (
+                    validated_reply_sink[0] if len(validated_reply_sink) == 1 else None
+                )
+                approved_in_turn = _verify_validated_reply_provenance(
+                    validated_reply,
+                    raw_reply,
+                    turn_events,
+                    existing_overrides,
+                )
+                if not approved_in_turn:
+                    raise ProcessingError(
+                        "Unable to verify approved assistant response. Please retry your message."
                     )
-                turn_ids = {ev.id for ev in turn_model_text_events}
-                remaining_trusted = sorted(
-                    get_trusted_model_event_ids(refreshed.state) - turn_ids
+                new_trusted = sorted(
+                    (existing_trusted | set(approved_in_turn))
+                    - set(existing_overrides.keys())
                 )
-                state_delta = {
-                    SAFE_OVERRIDES_KEY: overrides,
-                    TRUSTED_MODEL_EVENT_IDS_KEY: remaining_trusted,
-                }
+                state_delta: dict[str, Any] = {TRUSTED_MODEL_EVENT_IDS_KEY: new_trusted}
                 try:
-                    await self.session_service.append_event(
+                    await guarded_session_service.append_event(
                         refreshed,
                         Event(
                             author="system",
                             actions=EventActions(state_delta=state_delta),
                         ),
                     )
+                except (
+                    MutationBlockedByResetDomainError,
+                    StaleMutationPermitDomainError,
+                ) as exc:
+                    mapped = map_permit_domain_error(exc)
+                    assert mapped is not None
+                    raise mapped from exc
                 except StaleSessionError as exc:
                     raise ConflictError(
                         "Conversation was updated by another request; please retry your message."
@@ -493,7 +532,7 @@ class LongitudinalChatService:
                     classified_db = classify_sqlite_error(exc)
                     if classified_db is not None:
                         logger.warning(
-                            "Failed to persist safe override for session=%s: category=%s",
+                            "Failed to persist trusted event IDs for session=%s: category=%s",
                             session_id,
                             classified_db.error_code,
                         )
@@ -501,36 +540,102 @@ class LongitudinalChatService:
                     raise
                 except Exception as exc:
                     logger.warning(
-                        "Failed to persist safe override for session=%s: %s",
+                        "Failed to persist trusted event IDs for session=%s: %s",
                         session_id,
                         type(exc).__name__,
                     )
                     raise ProcessingError(
-                        "Unable to save safe response override. The unverified response remains excluded."
+                        "Unable to save verified conversation state. Please retry your message."
                     ) from exc
+            else:
+                if turn_model_text_events:
+                    overrides = dict(get_safe_overrides(refreshed.state))
+                    pure_text_turn_events = [
+                        ev
+                        for ev in turn_model_text_events
+                        if not ev.get_function_calls()
+                        and not ev.get_function_responses()
+                    ]
+                    target_override_ev = (
+                        pure_text_turn_events[-1]
+                        if pure_text_turn_events
+                        else turn_model_text_events[-1]
+                    )
+                    for ev in turn_model_text_events:
+                        overrides[ev.id] = (
+                            grounding.safe_response
+                            if ev.id == target_override_ev.id
+                            else ""
+                        )
+                    turn_ids = {ev.id for ev in turn_model_text_events}
+                    remaining_trusted = sorted(
+                        get_trusted_model_event_ids(refreshed.state) - turn_ids
+                    )
+                    state_delta = {
+                        SAFE_OVERRIDES_KEY: overrides,
+                        TRUSTED_MODEL_EVENT_IDS_KEY: remaining_trusted,
+                    }
+                    try:
+                        await guarded_session_service.append_event(
+                            refreshed,
+                            Event(
+                                author="system",
+                                actions=EventActions(state_delta=state_delta),
+                            ),
+                        )
+                    except (
+                        MutationBlockedByResetDomainError,
+                        StaleMutationPermitDomainError,
+                    ) as exc:
+                        mapped = map_permit_domain_error(exc)
+                        assert mapped is not None
+                        raise mapped from exc
+                    except StaleSessionError as exc:
+                        raise ConflictError(
+                            "Conversation was updated by another request; please retry your message."
+                        ) from exc
+                    except sqlite3.Error as exc:
+                        classified_db = classify_sqlite_error(exc)
+                        if classified_db is not None:
+                            logger.warning(
+                                "Failed to persist safe override for session=%s: category=%s",
+                                session_id,
+                                classified_db.error_code,
+                            )
+                            raise classified_db from exc
+                        raise
+                    except Exception as exc:
+                        logger.warning(
+                            "Failed to persist safe override for session=%s: %s",
+                            session_id,
+                            type(exc).__name__,
+                        )
+                        raise ProcessingError(
+                            "Unable to save safe response override. The unverified response remains excluded."
+                        ) from exc
 
-        limitations: list[str] = []
-        for entry in tool_trace:
-            out = entry.get("output")
-            if isinstance(out, dict):
-                for lim in out.get("limitations", []):
-                    if isinstance(lim, str) and lim not in limitations:
-                        limitations.append(lim)
+            limitations: list[str] = []
+            for entry in tool_trace:
+                out = entry.get("output")
+                if isinstance(out, dict):
+                    for lim in out.get("limitations", []):
+                        if isinstance(lim, str) and lim not in limitations:
+                            limitations.append(lim)
 
-        provenance = [
-            ToolProvenanceItem(
-                tool_name=str(entry["tool_name"]),
-                arguments=dict(entry.get("arguments", {})),
+            provenance = [
+                ToolProvenanceItem(
+                    tool_name=str(entry["tool_name"]),
+                    arguments=dict(entry.get("arguments", {})),
+                )
+                for entry in tool_trace
+            ]
+
+            return ChatMessageResponseData(
+                session_id=session_id,
+                reply=grounding.safe_response,
+                grounding_status=grounding.status,
+                grounding_warnings=grounding.warnings,
+                tool_provenance=provenance,
+                limitations=limitations,
+                timestamp=datetime.datetime.now(datetime.timezone.utc),
             )
-            for entry in tool_trace
-        ]
-
-        return ChatMessageResponseData(
-            session_id=session_id,
-            reply=grounding.safe_response,
-            grounding_status=grounding.status,
-            grounding_warnings=grounding.warnings,
-            tool_provenance=provenance,
-            limitations=limitations,
-            timestamp=datetime.datetime.now(datetime.timezone.utc),
-        )

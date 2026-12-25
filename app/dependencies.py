@@ -40,12 +40,14 @@ def get_auth_service(
     repository: ReportRepository = Depends(get_repository),
     app_settings: AppSettings = Depends(get_app_settings),
 ) -> AuthService:
-    """Provide AuthService configured with session TTL and chat session store."""
+    """Provide AuthService configured with session TTL, chat store, and reset orchestrator."""
     chat_session_service = getattr(request.app.state, "chat_session_service", None)
+    reset_orchestrator = getattr(request.app.state, "reset_orchestrator", None)
     return AuthService(
         repository,
         session_ttl_hours=app_settings.session_ttl_hours,
         session_service=chat_session_service,
+        reset_orchestrator=reset_orchestrator,
     )
 
 
@@ -80,11 +82,12 @@ def get_report_app_service(
     ai_settings: Settings = Depends(get_ai_settings),
     app_settings: AppSettings = Depends(get_app_settings),
 ) -> ReportAppService:
-    """Provide ReportAppService configured with repository and upload limits."""
+    """Provide ReportAppService configured with repository, upload limits, and permit TTL."""
     return ReportAppService(
         repository=repository,
         ai_settings=ai_settings,
         max_upload_size_mb=app_settings.max_upload_size_mb,
+        permit_ttl_seconds=app_settings.mutation_permit_ttl_seconds,
     )
 
 
@@ -98,9 +101,14 @@ def get_reset_journal_service(
 def get_explanation_app_service(
     repository: ReportRepository = Depends(get_repository),
     ai_settings: Settings = Depends(get_ai_settings),
+    app_settings: AppSettings = Depends(get_app_settings),
 ) -> ExplanationAppService:
     """Provide ExplanationAppService wrapping Phase 5 explanation generation."""
-    return ExplanationAppService(repository=repository, ai_settings=ai_settings)
+    return ExplanationAppService(
+        repository=repository,
+        ai_settings=ai_settings,
+        permit_ttl_seconds=app_settings.mutation_permit_ttl_seconds,
+    )
 
 
 def get_analytics_service(
@@ -114,10 +122,12 @@ def get_chat_service(
     repository: ReportRepository = Depends(get_repository),
     session_service: BaseSessionService = Depends(get_chat_session_service),
     ai_settings: Settings = Depends(get_ai_settings),
+    app_settings: AppSettings = Depends(get_app_settings),
 ) -> LongitudinalChatService:
     """Provide LongitudinalChatService for conversational longitudinal Q&A."""
     return LongitudinalChatService(
         repository=repository,
         session_service=session_service,
         ai_settings=ai_settings,
+        permit_ttl_seconds=app_settings.mutation_permit_ttl_seconds,
     )

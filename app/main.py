@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 import hashlib
 import logging
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -23,6 +24,7 @@ from app.exceptions import register_exception_handlers
 from app.middleware import RequestLoggingMiddleware
 from database.repository import ReportRepository
 from services.application.auth_service import AuthRateLimiter
+from services.application.reset_orchestrator import ResetOrchestrator
 
 
 def _configure_logging(level_name: str) -> None:
@@ -40,14 +42,23 @@ def create_app(app_settings: AppSettings | None = None) -> FastAPI:
     settings.validate_secret_configuration()
     _configure_logging(settings.log_level)
 
-    # Ensure database schema exists once at startup and share repository instance.
+    # Ensure database schema exists once at application construction and share state.
     repository = ReportRepository(Path(settings.database_path))
     chat_session_db = Path(settings.database_path).with_name("labbuddy_chat_sessions.db")
     chat_session_db.parent.mkdir(parents=True, exist_ok=True)
     chat_session_service = SqliteSessionService(db_path=str(chat_session_db))
+    reset_orchestrator = ResetOrchestrator(
+        repository=repository,
+        session_service=chat_session_service,
+        chat_db_path=chat_session_db,
+        drain_timeout_seconds=settings.reset_drain_timeout_seconds,
+        lease_seconds=settings.reset_lease_seconds,
+    )
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI):
+        if settings.enable_startup_reset_recovery:
+            await reset_orchestrator.recover_incomplete_operations()
         yield
         await chat_session_service.close()
 
@@ -61,6 +72,7 @@ def create_app(app_settings: AppSettings | None = None) -> FastAPI:
     app.state.repository = repository
     app.state.chat_session_db_path = chat_session_db
     app.state.chat_session_service = chat_session_service
+    app.state.reset_orchestrator = reset_orchestrator
     app.state.auth_rate_limiter = AuthRateLimiter(
         max_attempts=settings.auth_rate_limit_max_attempts,
         window_seconds=settings.auth_rate_limit_window_seconds,
@@ -117,4 +129,22 @@ def create_app(app_settings: AppSettings | None = None) -> FastAPI:
     return app
 
 
-app = create_app()
+class _LazyASGIApp:
+    """Defer default create_app() until ASGI execution so importing app.main performs no DB I/O."""
+
+    def __init__(self) -> None:
+        self._instance: FastAPI | None = None
+
+    def _get_app(self) -> FastAPI:
+        if self._instance is None:
+            self._instance = create_app()
+        return self._instance
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        await self._get_app()(scope, receive, send)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._get_app(), name)
+
+
+app = _LazyASGIApp()

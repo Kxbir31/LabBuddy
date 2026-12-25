@@ -45,7 +45,15 @@ from database.models import (
     StoredReportExplanation,
 )
 from database.repository import ReportRepository
-from services.errors import ReportNotFoundError
+from services.application.mutation_guard import (
+    map_permit_domain_error,
+    sync_mutation_permit,
+)
+from services.errors import (
+    MutationBlockedByResetDomainError,
+    ReportNotFoundError,
+    StaleMutationPermitDomainError,
+)
 from services.result_schemas import ResultStatus
 
 logger = logging.getLogger(__name__)
@@ -54,9 +62,16 @@ logger = logging.getLogger(__name__)
 class ExplanationAppService:
     """Orchestrates report-level and backward-compatible test-level explanations."""
 
-    def __init__(self, repository: ReportRepository, ai_settings: Settings) -> None:
+    def __init__(
+        self,
+        repository: ReportRepository,
+        ai_settings: Settings,
+        *,
+        permit_ttl_seconds: float = 60.0,
+    ) -> None:
         self.repository = repository
         self.ai_settings = ai_settings
+        self.permit_ttl_seconds = permit_ttl_seconds
         self._catalog_names = {
             entry.parameter_id: entry.canonical_name
             for entry in repository.list_parameters(active_only=False)
@@ -68,66 +83,80 @@ class ExplanationAppService:
         test_ids: list[str] | None = None,
     ) -> GenerateExplanationsData:
         """Generate, validate, and persist test-level explanations (Phase 5/6E compatibility)."""
-        available_test_ids = set(self.repository.get_user_test_ids(user_id))
-        if not available_test_ids:
-            raise ValidationAppError(
-                "No verified laboratory tests are available to explain."
-            )
-
-        if test_ids is not None:
-            cleaned = [tid.strip() for tid in test_ids if tid and tid.strip()]
-            if not cleaned:
-                raise ValidationAppError("At least one valid test_id is required.")
-            invalid = [tid for tid in cleaned if tid not in available_test_ids]
-            if invalid:
+        with sync_mutation_permit(
+            self.repository,
+            user_id,
+            "explanation_generate_all",
+            ttl_seconds=self.permit_ttl_seconds,
+        ) as permit:
+            available_test_ids = set(self.repository.get_user_test_ids(user_id))
+            if not available_test_ids:
                 raise ValidationAppError(
-                    f"Unknown or unavailable test_id(s): {', '.join(invalid)}"
+                    "No verified laboratory tests are available to explain."
                 )
-            target_ids: list[str] | None = cleaned
-        else:
-            target_ids = None
 
-        try:
-            outcome = generate_and_persist_explanation(
-                repository=self.repository,
-                user_id=user_id,
-                test_ids=target_ids,
-                settings=self.ai_settings,
-                rebuild_memory=True,
+            if test_ids is not None:
+                cleaned = [tid.strip() for tid in test_ids if tid and tid.strip()]
+                if not cleaned:
+                    raise ValidationAppError("At least one valid test_id is required.")
+                invalid = [tid for tid in cleaned if tid not in available_test_ids]
+                if invalid:
+                    raise ValidationAppError(
+                        f"Unknown or unavailable test_id(s): {', '.join(invalid)}"
+                    )
+                target_ids: list[str] | None = cleaned
+            else:
+                target_ids = None
+
+            try:
+                outcome = generate_and_persist_explanation(
+                    repository=self.repository,
+                    user_id=user_id,
+                    test_ids=target_ids,
+                    settings=self.ai_settings,
+                    rebuild_memory=True,
+                    mutation_permit=permit,
+                )
+            except (
+                MutationBlockedByResetDomainError,
+                StaleMutationPermitDomainError,
+            ) as exc:
+                mapped = map_permit_domain_error(exc)
+                assert mapped is not None
+                raise mapped from exc
+            except MissingGroqApiKeyError as exc:
+                raise ProviderConfigurationError(
+                    "The AI explanation service is not configured right now."
+                ) from exc
+            except sqlite3.Error as exc:
+                classified_db = classify_sqlite_error(exc)
+                if classified_db is not None:
+                    logger.warning(
+                        "Explanation generation storage error: category=%s",
+                        classified_db.error_code,
+                    )
+                    raise classified_db from exc
+                raise
+            except AppError:
+                raise
+            except Exception as exc:
+                logger.warning("Explanation generation failed: %s", type(exc).__name__)
+                raise ProcessingError(
+                    "Unable to generate explanation at this time."
+                ) from exc
+
+            report_dates_map = self._user_report_dates(user_id)
+            views: list[ExplanationNoteView] = []
+            for note_id in outcome.saved_note_ids:
+                stored = self.repository.get_explanation_by_id(user_id, note_id)
+                if stored is not None:
+                    views.append(self._to_view(stored, report_dates_map))
+
+            return GenerateExplanationsData(
+                generated=views,
+                pipeline_status=outcome.pipeline_result.source.value,
+                disclaimer=MEDICAL_DISCLAIMER,
             )
-        except MissingGroqApiKeyError as exc:
-            raise ProviderConfigurationError(
-                "The AI explanation service is not configured right now."
-            ) from exc
-        except sqlite3.Error as exc:
-            classified_db = classify_sqlite_error(exc)
-            if classified_db is not None:
-                logger.warning(
-                    "Explanation generation storage error: category=%s",
-                    classified_db.error_code,
-                )
-                raise classified_db from exc
-            raise
-        except AppError:
-            raise
-        except Exception as exc:
-            logger.warning("Explanation generation failed: %s", type(exc).__name__)
-            raise ProcessingError(
-                "Unable to generate explanation at this time."
-            ) from exc
-
-        report_dates_map = self._user_report_dates(user_id)
-        views: list[ExplanationNoteView] = []
-        for note_id in outcome.saved_note_ids:
-            stored = self.repository.get_explanation_by_id(user_id, note_id)
-            if stored is not None:
-                views.append(self._to_view(stored, report_dates_map))
-
-        return GenerateExplanationsData(
-            generated=views,
-            pipeline_status=outcome.pipeline_result.source.value,
-            disclaimer=MEDICAL_DISCLAIMER,
-        )
 
     def list_explanations(
         self,
@@ -370,42 +399,56 @@ class ExplanationAppService:
         self, user_id: str, report_id: int
     ) -> ReportExplanationView:
         """Generate, validate via Phase 5, and persist one comprehensive report explanation."""
-        try:
-            outcome = run_report_explanation(
-                repository=self.repository,
-                user_id=user_id,
-                report_id=report_id,
-                settings=self.ai_settings,
-                rebuild_memory=True,
-            )
-        except ReportNotFoundError as exc:
-            raise ResourceNotFoundError(f"Report #{report_id} not found.") from exc
-        except (ExcludedReportError, EmptyReportContextError) as exc:
-            raise ValidationAppError(str(exc)) from exc
-        except MissingGroqApiKeyError as exc:
-            raise ProviderConfigurationError(
-                "The AI explanation service is not configured right now."
-            ) from exc
-        except sqlite3.Error as exc:
-            classified_db = classify_sqlite_error(exc)
-            if classified_db is not None:
-                logger.warning(
-                    "Report explanation storage error: category=%s",
-                    classified_db.error_code,
+        with sync_mutation_permit(
+            self.repository,
+            user_id,
+            "explanation_generate_report",
+            ttl_seconds=self.permit_ttl_seconds,
+        ) as permit:
+            try:
+                outcome = run_report_explanation(
+                    repository=self.repository,
+                    user_id=user_id,
+                    report_id=report_id,
+                    settings=self.ai_settings,
+                    rebuild_memory=True,
+                    mutation_permit=permit,
                 )
-                raise classified_db from exc
-            raise
-        except AppError:
-            raise
-        except Exception as exc:
-            logger.warning(
-                "Report explanation generation failed: %s", type(exc).__name__
-            )
-            raise ProcessingError(
-                "Unable to generate report explanation at this time."
-            ) from exc
+            except ReportNotFoundError as exc:
+                raise ResourceNotFoundError(f"Report #{report_id} not found.") from exc
+            except (ExcludedReportError, EmptyReportContextError) as exc:
+                raise ValidationAppError(str(exc)) from exc
+            except (
+                MutationBlockedByResetDomainError,
+                StaleMutationPermitDomainError,
+            ) as exc:
+                mapped = map_permit_domain_error(exc)
+                assert mapped is not None
+                raise mapped from exc
+            except MissingGroqApiKeyError as exc:
+                raise ProviderConfigurationError(
+                    "The AI explanation service is not configured right now."
+                ) from exc
+            except sqlite3.Error as exc:
+                classified_db = classify_sqlite_error(exc)
+                if classified_db is not None:
+                    logger.warning(
+                        "Report explanation storage error: category=%s",
+                        classified_db.error_code,
+                    )
+                    raise classified_db from exc
+                raise
+            except AppError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "Report explanation generation failed: %s", type(exc).__name__
+                )
+                raise ProcessingError(
+                    "Unable to generate report explanation at this time."
+                ) from exc
 
-        return self._to_report_explanation_view(outcome.stored_note)
+            return self._to_report_explanation_view(outcome.stored_note)
 
     def list_report_explanation_history(
         self, user_id: str, report_id: int

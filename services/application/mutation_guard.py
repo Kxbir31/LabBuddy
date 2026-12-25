@@ -93,8 +93,16 @@ async def async_mutation_permit(
         yield permit
     finally:
         try:
-            # Shields release from outer task cancellation cleanup failures while staying fast.
-            await asyncio.to_thread(repository.release_mutation_permit, permit)
+            await asyncio.shield(asyncio.to_thread(repository.release_mutation_permit, permit))
+        except asyncio.CancelledError:
+            try:
+                repository.release_mutation_permit(permit)
+            except Exception as cancel_rel_exc:
+                logger.warning(
+                    "Failed to release async mutation permit on cancel (%s): %s",
+                    operation_name,
+                    type(cancel_rel_exc).__name__,
+                )
         except Exception as release_exc:
             logger.warning(
                 "Failed to release async mutation permit (%s): %s",
