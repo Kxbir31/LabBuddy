@@ -30,11 +30,13 @@ from database.schema import (
     CREATE_TEST_PROFILES_TABLE,
     CREATE_UNIT_CONVERSIONS_INDEX,
     CREATE_UNIT_CONVERSIONS_TABLE,
+    CREATE_USER_RESET_OPERATIONS_INDEXES,
+    CREATE_USER_RESET_OPERATIONS_TABLE,
     CREATE_USER_SESSIONS_INDEX,
     CREATE_USER_SESSIONS_TABLE,
     CREATE_USERS_TABLE,
     SCHEMA_VERSION,
-    V3_DDL_STATEMENTS,
+    V4_DDL_STATEMENTS,
 )
 from services.result_schemas import REASON_UNMAPPED_TEST_NAME
 from services.test_catalog import (
@@ -899,7 +901,7 @@ def _migrate_v2_to_v3(db_path: Path) -> MigrationReport:
                     f"Foreign key check failed during v2->v3 migration: {len(fk_violations)} violation(s)."
                 )
 
-            connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION};")
+            connection.execute("PRAGMA user_version = 3;")
             connection.commit()
         except Exception:
             connection.rollback()
@@ -908,7 +910,39 @@ def _migrate_v2_to_v3(db_path: Path) -> MigrationReport:
         wal_mode = enable_wal_mode(connection)
         return MigrationReport(
             from_version=2,
-            to_version=SCHEMA_VERSION,
+            to_version=3,
+            wal_mode=wal_mode,
+        )
+    finally:
+        connection.close()
+
+
+def _migrate_v3_to_v4(db_path: Path) -> MigrationReport:
+    """Additively migrate a v3 SQLite database to v4 (user_reset_operations)."""
+    connection = open_connection(db_path)
+    try:
+        connection.execute("BEGIN IMMEDIATE;")
+        try:
+            connection.execute(CREATE_USER_RESET_OPERATIONS_TABLE)
+            for idx_sql in CREATE_USER_RESET_OPERATIONS_INDEXES:
+                connection.execute(idx_sql)
+
+            fk_violations = connection.execute("PRAGMA foreign_key_check;").fetchall()
+            if fk_violations:
+                raise RuntimeError(
+                    f"Foreign key check failed during v3->v4 migration: {len(fk_violations)} violation(s)."
+                )
+
+            connection.execute("PRAGMA user_version = 4;")
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+
+        wal_mode = enable_wal_mode(connection)
+        return MigrationReport(
+            from_version=3,
+            to_version=4,
             wal_mode=wal_mode,
         )
     finally:
@@ -918,7 +952,7 @@ def _migrate_v2_to_v3(db_path: Path) -> MigrationReport:
 def ensure_schema_and_migrate(
     db_path: Path, catalog: list[CatalogEntry] | None = None
 ) -> MigrationReport:
-    """Initialize a fresh DB at v3, migrate v1->v2->v3 sequentially, or verify v3."""
+    """Initialize a fresh DB at v4, migrate v1->v2->v3->v4 sequentially, or verify v4."""
     connection = open_connection(db_path)
     try:
         current_version = int(
@@ -927,7 +961,7 @@ def ensure_schema_and_migrate(
         if current_version == 0:
             connection.execute("BEGIN IMMEDIATE;")
             try:
-                for stmt in V3_DDL_STATEMENTS:
+                for stmt in V4_DDL_STATEMENTS:
                     connection.execute(stmt)
                 seeded = seed_parameter_registry_in_tx(connection, catalog=catalog)
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION};")
@@ -960,18 +994,28 @@ def ensure_schema_and_migrate(
 
     if current_version == 1:
         v2_rep = _migrate_v1_to_v2(db_path, catalog=catalog)
-        v3_rep = _migrate_v2_to_v3(db_path)
+        _migrate_v2_to_v3(db_path)
+        v4_rep = _migrate_v3_to_v4(db_path)
         return MigrationReport(
             from_version=1,
-            to_version=v3_rep.to_version,
+            to_version=v4_rep.to_version,
             seeded_parameters=v2_rep.seeded_parameters,
             mapped_legacy_ids=v2_rep.mapped_legacy_ids,
             unmapped_legacy_ids=v2_rep.unmapped_legacy_ids,
             preserved_counts=v2_rep.preserved_counts,
-            wal_mode=v3_rep.wal_mode,
+            wal_mode=v4_rep.wal_mode,
         )
 
     if current_version == 2:
-        return _migrate_v2_to_v3(db_path)
+        _migrate_v2_to_v3(db_path)
+        v4_rep = _migrate_v3_to_v4(db_path)
+        return MigrationReport(
+            from_version=2,
+            to_version=v4_rep.to_version,
+            wal_mode=v4_rep.wal_mode,
+        )
+
+    if current_version == 3:
+        return _migrate_v3_to_v4(db_path)
 
     raise RuntimeError(f"Unsupported schema version {current_version}.")

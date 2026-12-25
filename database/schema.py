@@ -2,7 +2,7 @@
 
 import sqlite3
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 CREATE_USERS_TABLE = """
 CREATE TABLE IF NOT EXISTS users (
@@ -334,6 +334,51 @@ END;
 """,
 )
 
+CREATE_USER_RESET_OPERATIONS_TABLE = """
+CREATE TABLE IF NOT EXISTS user_reset_operations (
+    operation_id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    idempotency_key TEXT NOT NULL,
+    status TEXT NOT NULL
+        CHECK (status IN (
+            'REQUESTED',
+            'CHAT_DELETE_PENDING',
+            'CLINICAL_DELETE_PENDING',
+            'RECOVERY_REQUIRED',
+            'COMPLETED'
+        )),
+    phase TEXT NOT NULL
+        CHECK (phase IN (
+            'REQUESTED',
+            'CHAT_DELETE',
+            'CLINICAL_DELETE',
+            'COMPLETED'
+        )),
+    attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
+    last_failure_code TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    completed_at TEXT,
+    CHECK (
+        (status = 'COMPLETED' AND phase = 'COMPLETED' AND completed_at IS NOT NULL)
+        OR (status != 'COMPLETED' AND completed_at IS NULL)
+    ),
+    UNIQUE (user_id, idempotency_key)
+);
+"""
+
+CREATE_USER_RESET_OPERATIONS_INDEXES = (
+    """
+CREATE UNIQUE INDEX IF NOT EXISTS uq_user_reset_operations_one_active
+    ON user_reset_operations(user_id)
+    WHERE status != 'COMPLETED';
+""",
+    """
+CREATE INDEX IF NOT EXISTS idx_user_reset_operations_user_created
+    ON user_reset_operations(user_id, created_at DESC, operation_id DESC);
+""",
+)
+
 V3_DDL_STATEMENTS = (
     CREATE_USERS_TABLE,
     CREATE_USER_SESSIONS_TABLE,
@@ -360,12 +405,18 @@ V3_DDL_STATEMENTS = (
     *CREATE_RESULT_REVIEW_EVENTS_TRIGGERS,
 )
 
+V4_DDL_STATEMENTS = (
+    *V3_DDL_STATEMENTS,
+    CREATE_USER_RESET_OPERATIONS_TABLE,
+    *CREATE_USER_RESET_OPERATIONS_INDEXES,
+)
+
 
 def initialize_schema(connection: sqlite3.Connection) -> None:
-    """Create all v3 tables, indexes, and triggers, and record schema version."""
+    """Create all v4 tables, indexes, and triggers, and record schema version."""
     connection.execute("BEGIN IMMEDIATE;")
     try:
-        for statement in V3_DDL_STATEMENTS:
+        for statement in V4_DDL_STATEMENTS:
             connection.execute(statement)
         connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         connection.commit()

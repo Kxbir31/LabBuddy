@@ -43,3 +43,15 @@ class InvalidParameterError(ReportIngestionError):
 
 class ResultResolutionConflictError(ReportIngestionError):
     """Raised when a result is already verified or ineligible for parameter confirmation."""
+
+
+class ResetOperationNotFoundError(Exception):
+    """Raised when a reset operation does not exist or is not owned by the caller."""
+
+
+class ResetOperationActiveError(Exception):
+    """Raised when a user already has an active (non-completed) reset operation."""
+
+
+class InvalidResetTransitionError(Exception):
+    """Raised when a requested reset state-machine transition is not permitted."""
