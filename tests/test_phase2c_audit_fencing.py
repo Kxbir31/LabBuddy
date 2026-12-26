@@ -230,7 +230,7 @@ def test_adk_pause_after_permit_check_rejected_by_chat_db_tx_fence(
             repository=repo,
             session_service=ss,
             ai_settings=Settings(_env_file=None, groq_api_key="test-key"),
-            permit_ttl_seconds=0.05,
+            permit_ttl_seconds=0.35,
             heartbeat_interval_seconds=5.0,
             agent_builder=lambda *, tools: LlmAgent(
                 name="labbuddy_longitudinal_assistant",
@@ -239,40 +239,31 @@ def test_adk_pause_after_permit_check_rejected_by_chat_db_tx_fence(
                 tools=tools,
             ),
         )
-        # Re-open/reset test cleanly on u1 via fresh session after resetting op_closed cleanly:
+        # Complete op_closed cleanly so u1 starts open for the full send_message barrier test.
+        op_closed_claim = ResetWorkerClaim(
+            operation_id=op_closed.operation_id,
+            user_id="u1",
+            worker_id="r1",
+            claim_generation=claimed_rec.claim_generation,
+        )
         repo.transition_reset_operation(
             "u1",
             op_closed.operation_id,
             ResetOperationStatus.CHAT_DELETE_PENDING,
             transition_validator=lambda _c, _t: ResetOperationPhase.CHAT_DELETE,
-            claim=ResetWorkerClaim(
-                operation_id=op_closed.operation_id,
-                user_id="u1",
-                worker_id="r1",
-                claim_generation=claimed_rec.claim_generation,
-            ),
+            claim=op_closed_claim,
         )
         repo.transition_reset_operation(
             "u1",
             op_closed.operation_id,
             ResetOperationStatus.CLINICAL_DELETE_PENDING,
             transition_validator=lambda _c, _t: ResetOperationPhase.CLINICAL_DELETE,
-            claim=ResetWorkerClaim(
-                operation_id=op_closed.operation_id,
-                user_id="u1",
-                worker_id="r1",
-                claim_generation=claimed_rec.claim_generation,
-            ),
+            claim=op_closed_claim,
         )
         repo.delete_all_user_data(
             "u1",
             operation_id=op_closed.operation_id,
-            claim=ResetWorkerClaim(
-                operation_id=op_closed.operation_id,
-                user_id="u1",
-                worker_id="r1",
-                claim_generation=claimed_rec.claim_generation,
-            ),
+            claim=op_closed_claim,
         )
         ss.fence_store.reopen_gate_after_reset(
             "u1",
@@ -295,8 +286,9 @@ def test_adk_pause_after_permit_check_rejected_by_chat_db_tx_fence(
             send_task = asyncio.create_task(
                 svc.send_message("u1", created.session_id, "Hello")
             )
-            await pause_after_guard.wait()
-            await asyncio.sleep(0.08)
+            await asyncio.wait_for(pause_after_guard.wait(), timeout=5.0)
+            # Let the un-heartbeated 0.35s permit expire while paused after the guard check.
+            await asyncio.sleep(0.40)
             r_done = await orch.execute_reset(
                 user_id="u1", idempotency_key="after-guard-race", drain_timeout_seconds=0.1
             )
