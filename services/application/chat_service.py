@@ -12,15 +12,18 @@ from google.adk.errors._stale_session_error import StaleSessionError
 from google.adk.events import Event, EventActions
 from google.adk.sessions import BaseSessionService, Session
 from google.adk.sessions.base_session_service import GetSessionConfig
+from google.adk.sessions.sqlite_session_service import SqliteSessionService
 
 from agents.adk_sessions import (
     SAFE_OVERRIDES_KEY,
     TRUSTED_MODEL_EVENT_IDS_KEY,
+    FencedSqliteSessionService,
     PermitGuardedSessionService,
     SanitizedSessionService,
     get_safe_overrides,
     get_trusted_model_event_ids,
 )
+from agents.chat_fence import ChatFenceStore
 from agents.chat_grounding import validate_chat_response
 from agents.llm_reliability import classify_llm_error
 from agents.longitudinal_chat_agent import (
@@ -53,7 +56,7 @@ from config.settings import Settings
 from database.repository import ReportRepository
 from memory.query_service import LongitudinalQueryService
 from services.application.mutation_guard import (
-    async_mutation_permit,
+    async_dual_mutation_permit,
     map_permit_domain_error,
 )
 from services.errors import (
@@ -192,18 +195,31 @@ class LongitudinalChatService:
         agent_builder: Callable[..., LlmAgent] | None = None,
         timeout_seconds: float | None = None,
         permit_ttl_seconds: float = 60.0,
+        heartbeat_interval_seconds: float | None = None,
     ) -> None:
         self.repository = repository
         self.query_service = LongitudinalQueryService(repository)
+        raw_ss: BaseSessionService = session_service
+        while isinstance(raw_ss, (SanitizedSessionService, PermitGuardedSessionService)):
+            raw_ss = raw_ss.inner
+        if (
+            isinstance(raw_ss, SqliteSessionService)
+            and not isinstance(raw_ss, FencedSqliteSessionService)
+            and getattr(raw_ss, "_db_path", "") not in ("", ":memory:")
+        ):
+            raw_ss = FencedSqliteSessionService(db_path=str(raw_ss._db_path))
+
+        self._raw_session_service: BaseSessionService = raw_ss
         self.session_service: BaseSessionService = (
             session_service
             if isinstance(session_service, SanitizedSessionService)
-            else SanitizedSessionService(session_service)
+            and session_service.inner is raw_ss
+            else SanitizedSessionService(raw_ss)
         )
-        self._raw_session_service: BaseSessionService = (
-            self.session_service.inner
-            if isinstance(self.session_service, SanitizedSessionService)
-            else session_service
+        self.chat_fence_store: ChatFenceStore | None = (
+            raw_ss.fence_store
+            if isinstance(raw_ss, FencedSqliteSessionService)
+            else None
         )
         self.ai_settings = ai_settings
         self.agent_builder = agent_builder
@@ -213,15 +229,18 @@ class LongitudinalChatService:
             else ai_settings.chat_turn_timeout_seconds
         )
         self.permit_ttl_seconds = permit_ttl_seconds
+        self.heartbeat_interval_seconds = heartbeat_interval_seconds
 
     async def create_session(self, user_id: str) -> ChatSessionSummary:
         """Create a new persistent ADK conversation session bound to user_id."""
-        async with async_mutation_permit(
+        async with async_dual_mutation_permit(
             self.repository,
+            self.chat_fence_store,
             user_id,
             "chat_create_session",
             ttl_seconds=self.permit_ttl_seconds,
-        ) as permit:
+            heartbeat_interval_seconds=self.heartbeat_interval_seconds,
+        ) as (permit, _chat_permit):
             guarded = PermitGuardedSessionService(
                 self.session_service,
                 lambda: asyncio.to_thread(
@@ -305,12 +324,14 @@ class LongitudinalChatService:
 
     async def delete_session(self, user_id: str, session_id: str) -> None:
         """Delete an owned conversation session without touching laboratory data."""
-        async with async_mutation_permit(
+        async with async_dual_mutation_permit(
             self.repository,
+            self.chat_fence_store,
             user_id,
             "chat_delete_session",
             ttl_seconds=self.permit_ttl_seconds,
-        ) as permit:
+            heartbeat_interval_seconds=self.heartbeat_interval_seconds,
+        ) as (permit, _chat_permit):
             session = await self.session_service.get_session(
                 app_name=CHAT_APP_NAME,
                 user_id=user_id,
@@ -346,12 +367,14 @@ class LongitudinalChatService:
         if not cleaned:
             raise ValidationAppError("Message cannot be empty.")
 
-        async with async_mutation_permit(
+        async with async_dual_mutation_permit(
             self.repository,
+            self.chat_fence_store,
             user_id,
             "chat_send_message",
             ttl_seconds=self.permit_ttl_seconds,
-        ) as permit:
+            heartbeat_interval_seconds=self.heartbeat_interval_seconds,
+        ) as (permit, _chat_permit):
             session = await self.session_service.get_session(
                 app_name=CHAT_APP_NAME,
                 user_id=user_id,
