@@ -352,6 +352,7 @@ class ResetWorkerClaim(BaseModel):
     user_id: str
     worker_id: str
     claim_generation: int
+    lease_expires_at: str = ""
 
 
 class MutationPermit(BaseModel):
@@ -382,6 +383,7 @@ class ResetChatFenceClaim(BaseModel):
     worker_id: str
     claim_generation: int
     chat_generation: int
+    lease_expires_at: str
 
 
 class StoredSession(BaseModel):
