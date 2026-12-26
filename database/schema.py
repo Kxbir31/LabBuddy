@@ -2,7 +2,7 @@
 
 import sqlite3
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 CREATE_USERS_TABLE = """
 CREATE TABLE IF NOT EXISTS users (
@@ -334,6 +334,41 @@ END;
 """,
 )
 
+CREATE_USER_RESET_OPERATIONS_TABLE_V5 = """
+CREATE TABLE IF NOT EXISTS user_reset_operations (
+    operation_id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    idempotency_key TEXT NOT NULL,
+    status TEXT NOT NULL
+        CHECK (status IN (
+            'REQUESTED',
+            'CHAT_DELETE_PENDING',
+            'CLINICAL_DELETE_PENDING',
+            'RECOVERY_REQUIRED',
+            'COMPLETED'
+        )),
+    phase TEXT NOT NULL
+        CHECK (phase IN (
+            'REQUESTED',
+            'CHAT_DELETE',
+            'CLINICAL_DELETE',
+            'COMPLETED'
+        )),
+    attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
+    last_failure_code TEXT,
+    worker_id TEXT,
+    lease_expires_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    completed_at TEXT,
+    CHECK (
+        (status = 'COMPLETED' AND phase = 'COMPLETED' AND completed_at IS NOT NULL)
+        OR (status != 'COMPLETED' AND completed_at IS NULL)
+    ),
+    UNIQUE (user_id, idempotency_key)
+);
+"""
+
 CREATE_USER_RESET_OPERATIONS_TABLE = """
 CREATE TABLE IF NOT EXISTS user_reset_operations (
     operation_id TEXT PRIMARY KEY,
@@ -358,6 +393,7 @@ CREATE TABLE IF NOT EXISTS user_reset_operations (
     last_failure_code TEXT,
     worker_id TEXT,
     lease_expires_at TEXT,
+    claim_generation INTEGER NOT NULL DEFAULT 0 CHECK (claim_generation >= 0),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     completed_at TEXT,
@@ -409,7 +445,7 @@ V3_DDL_STATEMENTS = (
 
 V4_DDL_STATEMENTS = (
     *V3_DDL_STATEMENTS,
-    CREATE_USER_RESET_OPERATIONS_TABLE,
+    CREATE_USER_RESET_OPERATIONS_TABLE_V5,
     *CREATE_USER_RESET_OPERATIONS_INDEXES,
 )
 
@@ -451,12 +487,21 @@ V5_DDL_STATEMENTS = (
     CREATE_USER_MUTATION_PERMITS_INDEX,
 )
 
+V6_DDL_STATEMENTS = (
+    *V3_DDL_STATEMENTS,
+    CREATE_USER_RESET_OPERATIONS_TABLE,
+    *CREATE_USER_RESET_OPERATIONS_INDEXES,
+    CREATE_USER_MUTATION_GATES_TABLE,
+    CREATE_USER_MUTATION_PERMITS_TABLE,
+    CREATE_USER_MUTATION_PERMITS_INDEX,
+)
+
 
 def initialize_schema(connection: sqlite3.Connection) -> None:
-    """Create all v5 tables, indexes, and triggers, and record schema version."""
+    """Create all v6 tables, indexes, and triggers, and record schema version."""
     connection.execute("BEGIN IMMEDIATE;")
     try:
-        for statement in V5_DDL_STATEMENTS:
+        for statement in V6_DDL_STATEMENTS:
             connection.execute(statement)
         connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         connection.commit()

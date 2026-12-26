@@ -63,3 +63,7 @@ class MutationBlockedByResetDomainError(Exception):
 
 class StaleMutationPermitDomainError(Exception):
     """Raised when an in-flight mutation attempts to commit with an expired/invalid permit."""
+
+
+class StaleResetClaimDomainError(Exception):
+    """Raised when a reset worker holds an expired, unowned, or superseded claim generation."""

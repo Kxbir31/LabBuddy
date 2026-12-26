@@ -339,9 +339,19 @@ class ResetOperationRecord(BaseModel):
     last_failure_code: str | None = None
     worker_id: str | None = None
     lease_expires_at: datetime.datetime | None = None
+    claim_generation: int = 0
     created_at: datetime.datetime
     updated_at: datetime.datetime
     completed_at: datetime.datetime | None = None
+
+
+class ResetWorkerClaim(BaseModel):
+    """Fenced execution claim token held by the currently active reset worker."""
+
+    operation_id: str
+    user_id: str
+    worker_id: str
+    claim_generation: int
 
 
 class MutationPermit(BaseModel):
@@ -352,6 +362,26 @@ class MutationPermit(BaseModel):
     operation_name: str
     worker_id: str
     gate_epoch: int
+
+
+class ChatWritePermit(BaseModel):
+    """Active ADK-chat-database-native writer permit bound to a chat gate generation."""
+
+    permit_id: str
+    user_id: str
+    operation_name: str
+    worker_id: str
+    generation: int
+
+
+class ResetChatFenceClaim(BaseModel):
+    """Reset worker authorization propagated into the ADK chat database gate."""
+
+    operation_id: str
+    user_id: str
+    worker_id: str
+    claim_generation: int
+    chat_generation: int
 
 
 class StoredSession(BaseModel):
