@@ -11,8 +11,14 @@ from pathlib import Path
 from typing import Any
 
 from google.adk.sessions import BaseSessionService
+from google.adk.sessions.sqlite_session_service import SqliteSessionService
 
-from agents.adk_sessions import SanitizedSessionService
+from agents.adk_sessions import (
+    FencedSqliteSessionService,
+    SanitizedSessionService,
+    bind_chat_reset_claim,
+)
+from agents.chat_fence import ChatFenceStore
 from agents.longitudinal_chat_agent import CHAT_APP_NAME
 from api.schemas.auth import UserDataResetData
 from app.exceptions import (
@@ -22,13 +28,15 @@ from app.exceptions import (
     classify_sqlite_error,
 )
 from database.models import (
+    ResetChatFenceClaim,
     ResetOperationPhase,
     ResetOperationRecord,
     ResetOperationStatus,
+    ResetWorkerClaim,
 )
 from database.repository import ReportRepository
 from services.application.reset_journal_service import ResetJournalService
-from services.errors import ResetOperationNotFoundError
+from services.errors import ResetOperationNotFoundError, StaleResetClaimDomainError
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +56,7 @@ def _unwrap_session_service(
 
 
 class ResetOrchestrator:
-    """Coordinates durable journaling, mutation gates, draining, dual-DB reset, and recovery."""
+    """Coordinates durable journaling, dual-DB gates, fenced claims, and forward recovery."""
 
     def __init__(
         self,
@@ -63,12 +71,29 @@ class ResetOrchestrator:
     ) -> None:
         self.repository = repository
         self.journal = ResetJournalService(repository)
+        if (
+            session_service is not None
+            and type(session_service) is SqliteSessionService
+            and getattr(session_service, "_db_path", "") not in ("", ":memory:")
+        ):
+            session_service = FencedSqliteSessionService(
+                db_path=str(session_service._db_path)
+            )
         self.session_service = session_service
         self.chat_db_path = chat_db_path
         self.drain_timeout_seconds = max(0.0, drain_timeout_seconds)
         self.drain_poll_seconds = max(0.01, drain_poll_seconds)
         self.lease_seconds = max(0.2, lease_seconds)
         self.worker_id = worker_id or f"worker-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+        self.chat_fence_store = self._build_chat_fence_store()
+
+    def _build_chat_fence_store(self) -> ChatFenceStore | None:
+        if self.session_service is not None:
+            raw = _unwrap_session_service(self.session_service)
+            if isinstance(raw, FencedSqliteSessionService) and raw.fence_store is not None:
+                return raw.fence_store
+        resolved = self._resolve_chat_db_path()
+        return ChatFenceStore(resolved) if resolved is not None else None
 
     def _resolve_chat_db_path(self) -> Path | None:
         if self.chat_db_path is not None:
@@ -80,6 +105,19 @@ class ResetOrchestrator:
         if isinstance(raw_path, str) and raw_path and raw_path != ":memory:":
             return Path(raw_path)
         return None
+
+    @staticmethod
+    def _make_claim(record: ResetOperationRecord) -> ResetWorkerClaim:
+        if record.worker_id is None or record.claim_generation < 1:
+            raise StaleResetClaimDomainError(
+                "Reset operation record lacks an active claim generation."
+            )
+        return ResetWorkerClaim(
+            operation_id=record.operation_id,
+            user_id=record.user_id,
+            worker_id=record.worker_id,
+            claim_generation=record.claim_generation,
+        )
 
     async def _list_user_chat_sessions(
         self, user_id: str, page_token: str | None = None
@@ -148,39 +186,94 @@ class ResetOrchestrator:
                     )
                     if evt_cnt > 0:
                         raise RuntimeError("Chat event rows remained in SQLite store.")
+                if "user_states" in tables:
+                    state_cnt = int(
+                        conn.execute(
+                            "SELECT COUNT(*) FROM user_states WHERE app_name = ? AND user_id = ?;",
+                            (CHAT_APP_NAME, user_id),
+                        ).fetchone()[0]
+                    )
+                    if state_cnt > 0:
+                        raise RuntimeError("Chat user_states rows remained in SQLite store.")
             finally:
                 conn.close()
 
-    async def _delete_and_verify_adk_chat(self, user_id: str) -> None:
+    async def _delete_and_verify_adk_chat(
+        self,
+        user_id: str,
+        *,
+        claim: ResetWorkerClaim,
+        chat_claim: ResetChatFenceClaim | None,
+    ) -> None:
         if self.session_service is None:
             return
         deleted_session_ids: set[str] = set()
+        raw_ss = _unwrap_session_service(self.session_service)
+
         for _ in range(MAX_CHAT_DELETE_PASSES):
+            await asyncio.to_thread(
+                self.repository.renew_reset_claim,
+                claim,
+                lease_seconds=self.lease_seconds,
+            )
             deleted_any_in_pass = False
             page_token: str | None = None
             for _page in range(MAX_CHAT_DELETE_PASSES):
+                await asyncio.to_thread(
+                    self.repository.renew_reset_claim,
+                    claim,
+                    lease_seconds=self.lease_seconds,
+                )
                 sessions, next_token = await self._list_user_chat_sessions(
                     user_id, page_token=page_token
                 )
                 for sess in sessions:
+                    await asyncio.to_thread(
+                        self.repository.renew_reset_claim,
+                        claim,
+                        lease_seconds=self.lease_seconds,
+                    )
                     deleted_session_ids.add(sess.id)
                     deleted_any_in_pass = True
-                    await self.session_service.delete_session(
-                        app_name=CHAT_APP_NAME,
-                        user_id=user_id,
-                        session_id=sess.id,
-                    )
+                    with bind_chat_reset_claim(chat_claim):
+                        await self.session_service.delete_session(
+                            app_name=CHAT_APP_NAME,
+                            user_id=user_id,
+                            session_id=sess.id,
+                        )
                 if next_token is None:
                     break
                 page_token = next_token
             if not deleted_any_in_pass:
                 break
+
+        if isinstance(raw_ss, FencedSqliteSessionService):
+            await asyncio.to_thread(
+                self.repository.renew_reset_claim,
+                claim,
+                lease_seconds=self.lease_seconds,
+            )
+            with bind_chat_reset_claim(chat_claim):
+                await raw_ss.delete_user_states_for_reset(
+                    app_name=CHAT_APP_NAME, user_id=user_id
+                )
+
         await self._verify_adk_chat_empty(user_id, deleted_session_ids)
+
+    async def _count_total_active_permits(self, user_id: str) -> int:
+        clinical_count = await asyncio.to_thread(
+            self.repository.count_active_mutation_permits, user_id
+        )
+        chat_count = 0
+        if self.chat_fence_store is not None:
+            chat_count = await asyncio.to_thread(
+                self.chat_fence_store.count_active_write_permits, user_id
+            )
+        return clinical_count + chat_count
 
     async def _drain_active_permits(
         self,
-        user_id: str,
-        operation_id: str,
+        claim: ResetWorkerClaim,
         *,
         drain_timeout_seconds: float,
     ) -> bool:
@@ -188,18 +281,14 @@ class ResetOrchestrator:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + max(0.0, drain_timeout_seconds)
         while True:
-            active_count = await asyncio.to_thread(
-                self.repository.count_active_mutation_permits, user_id
-            )
+            active_count = await self._count_total_active_permits(claim.user_id)
             if active_count == 0:
                 return True
             if loop.time() >= deadline:
                 return False
             await asyncio.to_thread(
-                self.repository.claim_reset_operation,
-                user_id,
-                operation_id,
-                worker_id=self.worker_id,
+                self.repository.renew_reset_claim,
+                claim,
                 lease_seconds=self.lease_seconds,
             )
             await asyncio.sleep(self.drain_poll_seconds)
@@ -208,8 +297,7 @@ class ResetOrchestrator:
         self,
         exc: Exception,
         *,
-        user_id: str,
-        operation_id: str,
+        claim: ResetWorkerClaim,
         default_failure_code: str,
         default_http_code: str,
         default_message: str,
@@ -223,11 +311,15 @@ class ResetOrchestrator:
                     failure_code = classified.error_code
                     break
         try:
-            self.journal.record_failure(user_id, operation_id, failure_code)
+            self.journal.record_failure(
+                claim.user_id, claim.operation_id, failure_code, claim=claim
+            )
+        except StaleResetClaimDomainError:
+            raise
         except Exception as rec_exc:
             logger.warning(
                 "Failed to record reset failure for op=%s: %s",
-                operation_id,
+                claim.operation_id,
                 type(rec_exc).__name__,
             )
         if classified is not None:
@@ -235,14 +327,39 @@ class ResetOrchestrator:
                 classified.message,
                 error_code=classified.error_code,
                 retryable=classified.retryable,
-                operation_id=operation_id,
+                operation_id=claim.operation_id,
             )
         return StorageOperationError(
             default_message,
             error_code=default_http_code,
             retryable=True,
-            operation_id=operation_id,
+            operation_id=claim.operation_id,
         )
+
+    def _reopen_chat_gate_if_needed(
+        self,
+        *,
+        user_id: str,
+        operation_id: str,
+        claim_generation: int,
+        worker_id: str,
+    ) -> None:
+        if self.chat_fence_store is None:
+            return
+        try:
+            self.chat_fence_store.reopen_gate_after_reset(
+                user_id,
+                operation_id=operation_id,
+                claim_generation=claim_generation,
+                worker_id=worker_id,
+            )
+        except StaleResetClaimDomainError as exc:
+            logger.warning(
+                "Skipped reopening chat gate op=%s (claim=%s): %s",
+                operation_id,
+                claim_generation,
+                type(exc).__name__,
+            )
 
     async def _run_claimed_operation(
         self,
@@ -251,20 +368,34 @@ class ResetOrchestrator:
         keep_token_hash: str | None,
         drain_timeout_seconds: float,
     ) -> UserDataResetData:
-        user_id = record.user_id
-        operation_id = record.operation_id
-        current = record
+        claim = self._make_claim(record)
+        user_id = claim.user_id
+        operation_id = claim.operation_id
+        chat_claim: ResetChatFenceClaim | None = None
         try:
             await asyncio.to_thread(
-                self.repository.close_mutation_gate, user_id, operation_id
-            )
-            drained = await self._drain_active_permits(
+                self.repository.close_mutation_gate,
                 user_id,
                 operation_id,
+                claim=claim,
+            )
+            if self.chat_fence_store is not None:
+                chat_claim = await asyncio.to_thread(
+                    self.chat_fence_store.close_gate_for_reset,
+                    user_id,
+                    operation_id=operation_id,
+                    claim_generation=claim.claim_generation,
+                    worker_id=claim.worker_id,
+                )
+
+            drained = await self._drain_active_permits(
+                claim,
                 drain_timeout_seconds=drain_timeout_seconds,
             )
             if not drained:
-                latest = self.journal.get_operation(user_id, operation_id)
+                latest = await asyncio.to_thread(
+                    self.journal.get_operation, user_id, operation_id
+                )
                 return UserDataResetData(
                     operation_id=operation_id,
                     status=latest.status.value,
@@ -274,8 +405,16 @@ class ResetOrchestrator:
                     other_sessions_revoked=False,
                 )
 
-            current = self.journal.get_operation(user_id, operation_id)
+            current = await asyncio.to_thread(
+                self.journal.get_operation, user_id, operation_id
+            )
             if current.status == ResetOperationStatus.COMPLETED:
+                if self.chat_fence_store is not None:
+                    await asyncio.to_thread(
+                        self.chat_fence_store.reconcile_completed_gate,
+                        user_id,
+                        operation_id=operation_id,
+                    )
                 return UserDataResetData(
                     operation_id=operation_id,
                     status="COMPLETED",
@@ -289,13 +428,19 @@ class ResetOrchestrator:
                 ResetOperationPhase.REQUESTED,
                 ResetOperationPhase.CHAT_DELETE,
             }:
-                current = self.journal.transition_operation(
+                current = await asyncio.to_thread(
+                    self.journal.transition_operation,
                     user_id,
                     operation_id,
                     ResetOperationStatus.CHAT_DELETE_PENDING,
+                    claim=claim,
                 )
                 try:
-                    await self._delete_and_verify_adk_chat(user_id)
+                    await self._delete_and_verify_adk_chat(
+                        user_id, claim=claim, chat_claim=chat_claim
+                    )
+                except StaleResetClaimDomainError:
+                    raise
                 except Exception as exc:
                     logger.error(
                         "Chat session deletion failed during reset (user_id=%s op=%s): %s",
@@ -305,8 +450,7 @@ class ResetOrchestrator:
                     )
                     raise self._map_stage_failure(
                         exc,
-                        user_id=user_id,
-                        operation_id=operation_id,
+                        claim=claim,
                         default_failure_code="CHAT_DELETION_FAILED",
                         default_http_code="chat_deletion_failed",
                         default_message=(
@@ -315,28 +459,32 @@ class ResetOrchestrator:
                         ),
                     ) from exc
 
-                current = self.journal.transition_operation(
+                current = await asyncio.to_thread(
+                    self.journal.transition_operation,
                     user_id,
                     operation_id,
                     ResetOperationStatus.CLINICAL_DELETE_PENDING,
+                    claim=claim,
                 )
 
             if current.phase == ResetOperationPhase.CLINICAL_DELETE:
                 if current.status == ResetOperationStatus.RECOVERY_REQUIRED:
-                    current = self.journal.transition_operation(
+                    current = await asyncio.to_thread(
+                        self.journal.transition_operation,
                         user_id,
                         operation_id,
                         ResetOperationStatus.CLINICAL_DELETE_PENDING,
+                        claim=claim,
                     )
                 await asyncio.to_thread(
-                    self.repository.claim_reset_operation,
-                    user_id,
-                    operation_id,
-                    worker_id=self.worker_id,
+                    self.repository.renew_reset_claim,
+                    claim,
                     lease_seconds=self.lease_seconds,
                 )
                 try:
                     await self._verify_adk_chat_empty(user_id, set())
+                except StaleResetClaimDomainError:
+                    raise
                 except Exception as exc:
                     logger.error(
                         "Chat emptiness verification failed on clinical phase (user_id=%s op=%s): %s",
@@ -346,8 +494,7 @@ class ResetOrchestrator:
                     )
                     raise self._map_stage_failure(
                         exc,
-                        user_id=user_id,
-                        operation_id=operation_id,
+                        claim=claim,
                         default_failure_code="CHAT_DELETION_FAILED",
                         default_http_code="chat_deletion_failed",
                         default_message=(
@@ -362,7 +509,10 @@ class ResetOrchestrator:
                         user_id,
                         keep_token_hash=keep_token_hash,
                         operation_id=operation_id,
+                        claim=claim,
                     )
+                except StaleResetClaimDomainError:
+                    raise
                 except Exception as exc:
                     logger.error(
                         "Clinical data deletion failed during reset (user_id=%s op=%s): %s",
@@ -372,14 +522,21 @@ class ResetOrchestrator:
                     )
                     raise self._map_stage_failure(
                         exc,
-                        user_id=user_id,
-                        operation_id=operation_id,
+                        claim=claim,
                         default_failure_code="CLINICAL_DELETION_FAILED",
                         default_http_code="clinical_deletion_failed",
                         default_message=(
                             "Conversation history was deleted, but clinical data deletion failed. Please retry."
                         ),
                     ) from exc
+
+                await asyncio.to_thread(
+                    self._reopen_chat_gate_if_needed,
+                    user_id=user_id,
+                    operation_id=operation_id,
+                    claim_generation=claim.claim_generation,
+                    worker_id=claim.worker_id,
+                )
 
             return UserDataResetData(
                 operation_id=operation_id,
@@ -389,13 +546,30 @@ class ResetOrchestrator:
                 account_retained=True,
                 other_sessions_revoked=True,
             )
+        except StaleResetClaimDomainError:
+            logger.warning(
+                "Reset worker claim superseded or expired (user_id=%s op=%s gen=%s); halting.",
+                user_id,
+                operation_id,
+                claim.claim_generation,
+            )
+            latest = await asyncio.to_thread(
+                self.journal.get_operation, user_id, operation_id
+            )
+            done = latest.status == ResetOperationStatus.COMPLETED
+            return UserDataResetData(
+                operation_id=operation_id,
+                status=latest.status.value,
+                phase=latest.phase.value,
+                reset_completed=done,
+                account_retained=True,
+                other_sessions_revoked=done,
+            )
         finally:
             try:
                 await asyncio.to_thread(
                     self.repository.release_reset_operation_claim,
-                    user_id,
-                    operation_id,
-                    worker_id=self.worker_id,
+                    claim,
                 )
             except Exception as rel_exc:
                 logger.warning(
@@ -528,7 +702,7 @@ class ResetOrchestrator:
     async def recover_incomplete_operations(
         self, *, drain_timeout_seconds: float = 0.25
     ) -> list[str]:
-        """Claim and recover any non-COMPLETED reset operations safely on worker startup."""
+        """Claim and recover incomplete reset operations and reconcile completed chat gates."""
         incomplete = await asyncio.to_thread(
             self.repository.list_incomplete_reset_operations
         )
@@ -571,4 +745,19 @@ class ResetOrchestrator:
                     op.operation_id,
                     type(exc).__name__,
                 )
+
+        if self.chat_fence_store is not None:
+            closed_gates = await asyncio.to_thread(
+                self.chat_fence_store.list_closed_gate_operations
+            )
+            for uid, op_id in closed_gates:
+                op_rec = await asyncio.to_thread(
+                    self.repository.get_reset_operation, uid, op_id
+                )
+                if op_rec is not None and op_rec.status == ResetOperationStatus.COMPLETED:
+                    await asyncio.to_thread(
+                        self.chat_fence_store.reconcile_completed_gate,
+                        uid,
+                        operation_id=op_id,
+                    )
         return recovered_ids

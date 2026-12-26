@@ -209,7 +209,7 @@ def test_fresh_and_repeated_initialization(tmp_path: Path) -> None:
             "user_mutation_permits",
         }.issubset(tables)
         assert conn.execute("PRAGMA foreign_keys;").fetchone()[0] == 1
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 5
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 6
     finally:
         conn.close()
 

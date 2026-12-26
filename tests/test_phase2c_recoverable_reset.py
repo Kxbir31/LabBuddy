@@ -173,9 +173,9 @@ def test_v4_to_v5_additive_migration_preserves_journal_and_rollback(
 
     monkeypatch.setattr(mig_mod, "CREATE_USER_MUTATION_GATES_TABLE", orig_gates)
     rep = ensure_schema_and_migrate(v4_db)
-    assert (rep.from_version, rep.to_version) == (4, 5)
+    assert (rep.from_version, rep.to_version) == (4, 6)
     with open_connection(v4_db) as conn:
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 5
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 6
         assert conn.execute("SELECT COUNT(*) FROM user_reset_operations WHERE operation_id='op-v4';").fetchone()[0] == 1
         assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
 

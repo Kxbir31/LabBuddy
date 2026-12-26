@@ -205,12 +205,12 @@ def test_migration_collects_ids_from_all_tables_and_preserves_longitudinal_field
 
     report = ensure_schema_and_migrate(db_path)
     assert report.from_version == 1
-    assert report.to_version == 5
+    assert report.to_version == 6
     assert report.mapped_legacy_ids == 3  # CBC_HEMOGLOBIN, ALT_SGPT, AST_SGOT
 
     # Repeated migration is a safe no-op.
     repeat = ensure_schema_and_migrate(db_path)
-    assert repeat.from_version == 5
+    assert repeat.from_version == 6
 
     repo = ReportRepository(db_path)
     assert repo.get_report(10).processing_status == "processed"

@@ -10,7 +10,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
-from google.adk.sessions.sqlite_session_service import SqliteSessionService
+
+from agents.adk_sessions import FencedSqliteSessionService
 
 from api.routes.analytics import router as analytics_router
 from api.routes.auth import router as auth_router
@@ -46,7 +47,7 @@ def create_app(app_settings: AppSettings | None = None) -> FastAPI:
     repository = ReportRepository(Path(settings.database_path))
     chat_session_db = Path(settings.database_path).with_name("labbuddy_chat_sessions.db")
     chat_session_db.parent.mkdir(parents=True, exist_ok=True)
-    chat_session_service = SqliteSessionService(db_path=str(chat_session_db))
+    chat_session_service = FencedSqliteSessionService(db_path=str(chat_session_db))
     reset_orchestrator = ResetOrchestrator(
         repository=repository,
         session_service=chat_session_service,
