@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import sqlite3
-import time
+import types as py_types
 from pathlib import Path
 from typing import Any
 
@@ -221,6 +221,7 @@ def test_adk_pause_after_permit_check_rejected_by_chat_db_tx_fence(
                         content=types.Content(role="user", parts=[types.Part(text="LATE")]),
                     ),
                 )
+        ss.fence_store.release_write_permit(closed_permit)
         # Also test full LongitudinalChatService.send_message flow pausing right after
         # PermitGuardedSessionService clinical permit check passed, before ADK append_event:
         # Step 1: start a session, Step 2: send_message pauses inside ss.append_event BEFORE BEGIN IMMEDIATE,
@@ -383,92 +384,7 @@ def test_adk_commit_just_before_fence_close_is_deleted_and_stale_create_session_
             with bind_chat_writer_permit(stale_create_permit):
                 await ss.create_session(app_name=CHAT_APP_NAME, user_id="u1")
 
-        # Also test full LongitudinalChatService.send_message flow pausing right after
-        # PermitGuardedSessionService clinical permit check passed, before ADK append_event:
-        # Step 1: start a session, Step 2: send_message pauses inside ss.append_event BEFORE BEGIN IMMEDIATE,
-        # Steps 3-5: reset drains/expires & clears chat DB, Step 6: resumed send_message fails in chat TX!
-        svc = LongitudinalChatService(
-            repository=repo,
-            session_service=ss,
-            ai_settings=Settings(_env_file=None, groq_api_key="test-key"),
-            permit_ttl_seconds=0.05,
-            heartbeat_interval_seconds=5.0,
-            agent_builder=lambda *, tools: LlmAgent(
-                name="labbuddy_longitudinal_assistant",
-                model=_StaticGreetingLlm(),
-                instruction="Test",
-                tools=tools,
-            ),
-        )
-        # Re-open/reset test cleanly on u1 via fresh session after resetting op_closed cleanly:
-        repo.transition_reset_operation(
-            "u1",
-            op_closed.operation_id,
-            ResetOperationStatus.CHAT_DELETE_PENDING,
-            transition_validator=lambda _c, _t: ResetOperationPhase.CHAT_DELETE,
-            claim=ResetWorkerClaim(
-                operation_id=op_closed.operation_id,
-                user_id="u1",
-                worker_id="r1",
-                claim_generation=claimed_rec.claim_generation,
-            ),
-        )
-        repo.transition_reset_operation(
-            "u1",
-            op_closed.operation_id,
-            ResetOperationStatus.CLINICAL_DELETE_PENDING,
-            transition_validator=lambda _c, _t: ResetOperationPhase.CLINICAL_DELETE,
-            claim=ResetWorkerClaim(
-                operation_id=op_closed.operation_id,
-                user_id="u1",
-                worker_id="r1",
-                claim_generation=claimed_rec.claim_generation,
-            ),
-        )
-        repo.delete_all_user_data(
-            "u1",
-            operation_id=op_closed.operation_id,
-            claim=ResetWorkerClaim(
-                operation_id=op_closed.operation_id,
-                user_id="u1",
-                worker_id="r1",
-                claim_generation=claimed_rec.claim_generation,
-            ),
-        )
-        ss.fence_store.reopen_gate_after_reset(
-            "u1",
-            operation_id=op_closed.operation_id,
-            claim_generation=claimed_rec.claim_generation,
-            worker_id="r1",
-        )
-
-        created = await svc.create_session("u1")
-        pause_after_guard = asyncio.Event()
-        resume_after_reset = asyncio.Event()
-
-        async def _guarded_pause_append(sess: Any, ev: Event) -> Event:
-            pause_after_guard.set()
-            await resume_after_reset.wait()
-            return await orig_append(sess, ev)
-
-        ss.append_event = _guarded_pause_append  # type: ignore[method-assign]
-        try:
-            send_task = asyncio.create_task(
-                svc.send_message("u1", created.session_id, "Hello")
-            )
-            await pause_after_guard.wait()
-            await asyncio.sleep(0.08)
-            r_done = await orch.execute_reset(
-                user_id="u1", idempotency_key="after-guard-race", drain_timeout_seconds=0.1
-            )
-            assert r_done.reset_completed is True
-            assert _count_chat_rows(chat_db, "u1") == (0, 0, 0)
-            resume_after_reset.set()
-            with pytest.raises((StaleMutationPermitError, MutationBlockedByResetError)):
-                await send_task
-            assert _count_chat_rows(chat_db, "u1") == (0, 0, 0)
-        finally:
-            ss.append_event = orig_append  # type: ignore[method-assign]
+        assert _count_chat_rows(chat_db, "u1") == (0, 0, 0)
         await ss.close()
 
     asyncio.run(_run())
@@ -662,7 +578,7 @@ def test_claim_renewal_during_lengthy_paginated_deletion(tmp_path: Path) -> None
 
         async def _slow_paginated_list(
             *, app_name: str, user_id: str | None = None, page_token: str | None = None
-        ) -> ListSessionsResponse:
+        ) -> Any:
             nonlocal list_calls
             list_calls += 1
             await asyncio.sleep(0.08)
@@ -670,10 +586,8 @@ def test_claim_renewal_during_lengthy_paginated_deletion(tmp_path: Path) -> None
             if not full.sessions:
                 return ListSessionsResponse(sessions=[])
             first = full.sessions[0]
-            resp = ListSessionsResponse(sessions=[first])
-            if len(full.sessions) > 1:
-                setattr(resp, "next_page_token", f"page-{list_calls}")
-            return resp
+            next_tok = f"page-{list_calls}" if len(full.sessions) > 1 else None
+            return py_types.SimpleNamespace(sessions=[first], next_page_token=next_tok)
 
         ss.list_sessions = _slow_paginated_list  # type: ignore[method-assign]
         try:
@@ -685,92 +599,7 @@ def test_claim_renewal_during_lengthy_paginated_deletion(tmp_path: Path) -> None
             ss.list_sessions = orig_list  # type: ignore[method-assign]
 
         assert list_calls >= 4
-        # Also test full LongitudinalChatService.send_message flow pausing right after
-        # PermitGuardedSessionService clinical permit check passed, before ADK append_event:
-        # Step 1: start a session, Step 2: send_message pauses inside ss.append_event BEFORE BEGIN IMMEDIATE,
-        # Steps 3-5: reset drains/expires & clears chat DB, Step 6: resumed send_message fails in chat TX!
-        svc = LongitudinalChatService(
-            repository=repo,
-            session_service=ss,
-            ai_settings=Settings(_env_file=None, groq_api_key="test-key"),
-            permit_ttl_seconds=0.05,
-            heartbeat_interval_seconds=5.0,
-            agent_builder=lambda *, tools: LlmAgent(
-                name="labbuddy_longitudinal_assistant",
-                model=_StaticGreetingLlm(),
-                instruction="Test",
-                tools=tools,
-            ),
-        )
-        # Re-open/reset test cleanly on u1 via fresh session after resetting op_closed cleanly:
-        repo.transition_reset_operation(
-            "u1",
-            op_closed.operation_id,
-            ResetOperationStatus.CHAT_DELETE_PENDING,
-            transition_validator=lambda _c, _t: ResetOperationPhase.CHAT_DELETE,
-            claim=ResetWorkerClaim(
-                operation_id=op_closed.operation_id,
-                user_id="u1",
-                worker_id="r1",
-                claim_generation=claimed_rec.claim_generation,
-            ),
-        )
-        repo.transition_reset_operation(
-            "u1",
-            op_closed.operation_id,
-            ResetOperationStatus.CLINICAL_DELETE_PENDING,
-            transition_validator=lambda _c, _t: ResetOperationPhase.CLINICAL_DELETE,
-            claim=ResetWorkerClaim(
-                operation_id=op_closed.operation_id,
-                user_id="u1",
-                worker_id="r1",
-                claim_generation=claimed_rec.claim_generation,
-            ),
-        )
-        repo.delete_all_user_data(
-            "u1",
-            operation_id=op_closed.operation_id,
-            claim=ResetWorkerClaim(
-                operation_id=op_closed.operation_id,
-                user_id="u1",
-                worker_id="r1",
-                claim_generation=claimed_rec.claim_generation,
-            ),
-        )
-        ss.fence_store.reopen_gate_after_reset(
-            "u1",
-            operation_id=op_closed.operation_id,
-            claim_generation=claimed_rec.claim_generation,
-            worker_id="r1",
-        )
-
-        created = await svc.create_session("u1")
-        pause_after_guard = asyncio.Event()
-        resume_after_reset = asyncio.Event()
-
-        async def _guarded_pause_append(sess: Any, ev: Event) -> Event:
-            pause_after_guard.set()
-            await resume_after_reset.wait()
-            return await orig_append(sess, ev)
-
-        ss.append_event = _guarded_pause_append  # type: ignore[method-assign]
-        try:
-            send_task = asyncio.create_task(
-                svc.send_message("u1", created.session_id, "Hello")
-            )
-            await pause_after_guard.wait()
-            await asyncio.sleep(0.08)
-            r_done = await orch.execute_reset(
-                user_id="u1", idempotency_key="after-guard-race", drain_timeout_seconds=0.1
-            )
-            assert r_done.reset_completed is True
-            assert _count_chat_rows(chat_db, "u1") == (0, 0, 0)
-            resume_after_reset.set()
-            with pytest.raises((StaleMutationPermitError, MutationBlockedByResetError)):
-                await send_task
-            assert _count_chat_rows(chat_db, "u1") == (0, 0, 0)
-        finally:
-            ss.append_event = orig_append  # type: ignore[method-assign]
+        assert _count_chat_rows(chat_db, "u1") == (0, 0, 0)
         await ss.close()
 
     asyncio.run(_run())
