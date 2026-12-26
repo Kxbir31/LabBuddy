@@ -25,6 +25,7 @@ from database.models import (
     ResetOperationPhase,
     ResetOperationRecord,
     ResetOperationStatus,
+    ResetWorkerClaim,
     ResultReviewEvent,
     ReviewQueueItem,
     StoredExplanationNote,
@@ -49,6 +50,7 @@ from services.errors import (
     ResultNotFoundError,
     ResultResolutionConflictError,
     StaleMutationPermitDomainError,
+    StaleResetClaimDomainError,
 )
 from services.result_schemas import (
     REASON_AMBIGUOUS_TEST_NAME,
@@ -793,12 +795,22 @@ class ReportRepository:
         *,
         keep_token_hash: str | None = None,
         operation_id: str | None = None,
+        claim: ResetWorkerClaim | None = None,
     ) -> None:
         """Atomically delete all user clinical data, verify removal, and optionally complete reset."""
+        if operation_id is not None and (
+            claim is None or claim.operation_id != operation_id
+        ):
+            raise StaleResetClaimDomainError(
+                "Valid reset worker claim matching operation_id is required."
+            )
         connection = open_connection(self.db_path)
         try:
             connection.execute("BEGIN IMMEDIATE;")
             try:
+                if operation_id is not None or claim is not None:
+                    _assert_reset_claim_in_tx(connection, user_id, claim)
+
                 now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
                 connection.execute(
                     "DELETE FROM report_explanations WHERE user_id = ?;", (user_id,)
@@ -846,6 +858,7 @@ class ReportRepository:
                     )
 
                 if operation_id is not None:
+                    assert claim is not None
                     op_cursor = connection.execute(
                         """
                         UPDATE user_reset_operations
@@ -856,7 +869,10 @@ class ReportRepository:
                             lease_expires_at = NULL,
                             updated_at = ?,
                             completed_at = COALESCE(completed_at, ?)
-                        WHERE operation_id = ? AND user_id = ?;
+                        WHERE operation_id = ?
+                          AND user_id = ?
+                          AND worker_id = ?
+                          AND claim_generation = ?;
                         """,
                         (
                             ResetOperationStatus.COMPLETED.value,
@@ -865,11 +881,13 @@ class ReportRepository:
                             now_iso,
                             operation_id,
                             user_id,
+                            claim.worker_id,
+                            claim.claim_generation,
                         ),
                     )
                     if op_cursor.rowcount != 1:
-                        raise ResetOperationNotFoundError(
-                            f"Reset operation '{operation_id}' not found."
+                        raise StaleResetClaimDomainError(
+                            "Reset operation claim was invalidated before completion."
                         )
                     connection.execute(
                         "DELETE FROM user_mutation_permits WHERE user_id = ? AND state != 'ACTIVE';",
@@ -1021,12 +1039,20 @@ class ReportRepository:
         ],
         increment_attempt: bool = False,
         failure_code: str | None = None,
+        claim: ResetWorkerClaim | None = None,
     ) -> ResetOperationRecord:
-        """Atomically validate and apply a reset operation state transition inside BEGIN IMMEDIATE."""
+        """Atomically validate claim + state transition and apply update inside BEGIN IMMEDIATE."""
+        if claim is not None and (
+            claim.operation_id != operation_id or claim.user_id != user_id
+        ):
+            raise StaleResetClaimDomainError(
+                "Reset claim does not match target operation."
+            )
         connection = open_connection(self.db_path)
         try:
             connection.execute("BEGIN IMMEDIATE;")
             try:
+                _assert_reset_claim_in_tx(connection, user_id, claim, operation_id=operation_id)
                 row = connection.execute(
                     "SELECT * FROM user_reset_operations "
                     "WHERE operation_id = ? AND user_id = ?;",
@@ -1121,7 +1147,7 @@ class ReportRepository:
         worker_id: str,
         lease_seconds: float,
     ) -> tuple[ResetOperationRecord, bool]:
-        """Atomically acquire or renew a durable worker execution lease for an active reset."""
+        """Atomically acquire or take over an expired reset lease, incrementing claim_generation."""
         connection = open_connection(self.db_path)
         try:
             connection.execute("BEGIN IMMEDIATE;")
@@ -1148,11 +1174,14 @@ class ReportRepository:
                 cursor = connection.execute(
                     """
                     UPDATE user_reset_operations
-                    SET worker_id = ?, lease_expires_at = ?, updated_at = ?
+                    SET worker_id = ?,
+                        lease_expires_at = ?,
+                        claim_generation = claim_generation + 1,
+                        updated_at = ?
                     WHERE operation_id = ?
                       AND user_id = ?
                       AND status != ?
-                      AND (worker_id IS NULL OR worker_id = ? OR lease_expires_at <= ?);
+                      AND (worker_id IS NULL OR lease_expires_at <= ?);
                     """,
                     (
                         worker_id,
@@ -1161,7 +1190,6 @@ class ReportRepository:
                         operation_id,
                         user_id,
                         ResetOperationStatus.COMPLETED.value,
-                        worker_id,
                         now_iso,
                     ),
                 )
@@ -1179,24 +1207,89 @@ class ReportRepository:
         finally:
             connection.close()
 
-    def release_reset_operation_claim(
-        self, user_id: str, operation_id: str, *, worker_id: str
-    ) -> None:
-        """Release a worker execution lease if currently held by worker_id."""
+    def renew_reset_claim(
+        self,
+        claim: ResetWorkerClaim,
+        *,
+        lease_seconds: float,
+    ) -> ResetOperationRecord:
+        """Extend an active lease only if worker_id, claim_generation, and lease remain valid."""
+        connection = open_connection(self.db_path)
+        try:
+            connection.execute("BEGIN IMMEDIATE;")
+            try:
+                now = datetime.datetime.now(datetime.timezone.utc)
+                now_iso = now.isoformat()
+                lease_until_iso = (
+                    now + datetime.timedelta(seconds=max(0.05, lease_seconds))
+                ).isoformat()
+                cursor = connection.execute(
+                    """
+                    UPDATE user_reset_operations
+                    SET lease_expires_at = ?, updated_at = ?
+                    WHERE operation_id = ?
+                      AND user_id = ?
+                      AND status != ?
+                      AND worker_id = ?
+                      AND claim_generation = ?
+                      AND lease_expires_at IS NOT NULL
+                      AND lease_expires_at > ?;
+                    """,
+                    (
+                        lease_until_iso,
+                        now_iso,
+                        claim.operation_id,
+                        claim.user_id,
+                        ResetOperationStatus.COMPLETED.value,
+                        claim.worker_id,
+                        claim.claim_generation,
+                        now_iso,
+                    ),
+                )
+                if cursor.rowcount != 1:
+                    raise StaleResetClaimDomainError(
+                        "Reset worker lease expired or was superseded by another worker."
+                    )
+                row = connection.execute(
+                    "SELECT * FROM user_reset_operations "
+                    "WHERE operation_id = ? AND user_id = ?;",
+                    (claim.operation_id, claim.user_id),
+                ).fetchone()
+                assert row is not None
+                connection.commit()
+                return _row_to_reset_operation(row)
+            except Exception:
+                connection.rollback()
+                raise
+        finally:
+            connection.close()
+
+    def release_reset_operation_claim(self, claim: ResetWorkerClaim) -> bool:
+        """Release a worker execution lease strictly matching worker_id and claim_generation."""
         connection = open_connection(self.db_path)
         try:
             connection.execute("BEGIN IMMEDIATE;")
             try:
                 now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
-                connection.execute(
+                cursor = connection.execute(
                     """
                     UPDATE user_reset_operations
                     SET worker_id = NULL, lease_expires_at = NULL, updated_at = ?
-                    WHERE operation_id = ? AND user_id = ? AND worker_id = ?;
+                    WHERE operation_id = ?
+                      AND user_id = ?
+                      AND worker_id = ?
+                      AND claim_generation = ?;
                     """,
-                    (now_iso, operation_id, user_id, worker_id),
+                    (
+                        now_iso,
+                        claim.operation_id,
+                        claim.user_id,
+                        claim.worker_id,
+                        claim.claim_generation,
+                    ),
                 )
                 connection.commit()
+                return cursor.rowcount == 1
             except Exception:
                 connection.rollback()
                 raise
@@ -1309,27 +1402,52 @@ class ReportRepository:
     def heartbeat_mutation_permit(
         self, permit: MutationPermit, *, ttl_seconds: float = 60.0
     ) -> None:
-        """Extend a healthy active permit's lease without reviving an expired permit."""
+        """Extend a healthy active permit's lease without reviving expired or post-reset permits."""
         connection = open_connection(self.db_path)
         try:
             connection.execute("BEGIN IMMEDIATE;")
             try:
-                _assert_mutation_permit_active_in_tx(
-                    connection, permit.user_id, permit
-                )
+                gate_row = connection.execute(
+                    "SELECT admission_closed, gate_epoch FROM user_mutation_gates WHERE user_id = ?;",
+                    (permit.user_id,),
+                ).fetchone()
+                if (
+                    gate_row is not None
+                    and int(gate_row["admission_closed"]) == 0
+                    and int(gate_row["gate_epoch"]) != permit.gate_epoch
+                ):
+                    raise StaleMutationPermitDomainError(
+                        "Mutation permit epoch is stale after reset completion."
+                    )
+
                 now = datetime.datetime.now(datetime.timezone.utc)
                 now_iso = now.isoformat()
                 expires_iso = (
                     now + datetime.timedelta(seconds=max(0.05, ttl_seconds))
                 ).isoformat()
-                connection.execute(
+                cursor = connection.execute(
                     """
                     UPDATE user_mutation_permits
                     SET heartbeat_at = ?, expires_at = ?
-                    WHERE permit_id = ? AND user_id = ? AND state = 'ACTIVE';
+                    WHERE permit_id = ?
+                      AND user_id = ?
+                      AND gate_epoch = ?
+                      AND state = 'ACTIVE'
+                      AND expires_at > ?;
                     """,
-                    (now_iso, expires_iso, permit.permit_id, permit.user_id),
+                    (
+                        now_iso,
+                        expires_iso,
+                        permit.permit_id,
+                        permit.user_id,
+                        permit.gate_epoch,
+                        now_iso,
+                    ),
                 )
+                if cursor.rowcount != 1:
+                    raise StaleMutationPermitDomainError(
+                        "Mutation permit expired or is no longer active."
+                    )
                 connection.commit()
             except Exception:
                 connection.rollback()
@@ -1359,12 +1477,21 @@ class ReportRepository:
         finally:
             connection.close()
 
-    def close_mutation_gate(self, user_id: str, operation_id: str) -> int:
+    def close_mutation_gate(
+        self,
+        user_id: str,
+        operation_id: str,
+        *,
+        claim: ResetWorkerClaim | None = None,
+    ) -> int:
         """Transactionally close mutation admission for user_id and bump gate_epoch if opening."""
         connection = open_connection(self.db_path)
         try:
             connection.execute("BEGIN IMMEDIATE;")
             try:
+                _assert_reset_claim_in_tx(
+                    connection, user_id, claim, operation_id=operation_id
+                )
                 now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
                 connection.execute(
                     """
@@ -2946,6 +3073,56 @@ def _assert_mutation_permit_active_in_tx(
         )
 
 
+def _assert_reset_claim_in_tx(
+    connection: sqlite3.Connection,
+    user_id: str,
+    claim: ResetWorkerClaim | None,
+    *,
+    operation_id: str | None = None,
+) -> None:
+    """Verify inside an active write transaction that reset claim ownership is live."""
+    target_op_id = claim.operation_id if claim is not None else operation_id
+    if target_op_id is None:
+        return
+    row = connection.execute(
+        "SELECT status, worker_id, claim_generation, lease_expires_at "
+        "FROM user_reset_operations WHERE operation_id = ? AND user_id = ?;",
+        (target_op_id, user_id),
+    ).fetchone()
+    if row is None:
+        raise ResetOperationNotFoundError(
+            f"Reset operation '{target_op_id}' not found."
+        )
+    if claim is None:
+        if (
+            int(row["claim_generation"]) > 0
+            or row["worker_id"] is not None
+        ):
+            raise StaleResetClaimDomainError(
+                "Reset operation is claimed and requires a matching worker claim token."
+            )
+        return
+
+    if claim.user_id != user_id or (
+        operation_id is not None and claim.operation_id != operation_id
+    ):
+        raise StaleResetClaimDomainError(
+            "Reset worker claim does not match target operation."
+        )
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    lease_raw = row["lease_expires_at"]
+    if (
+        row["status"] == ResetOperationStatus.COMPLETED.value
+        or row["worker_id"] != claim.worker_id
+        or int(row["claim_generation"]) != claim.claim_generation
+        or lease_raw is None
+        or str(lease_raw) <= now_iso
+    ):
+        raise StaleResetClaimDomainError(
+            "Reset worker claim is expired, unowned, or superseded by a newer generation."
+        )
+
+
 def _row_to_reset_operation(row: sqlite3.Row) -> ResetOperationRecord:
     keys = set(row.keys())
     lease_raw = row["lease_expires_at"] if "lease_expires_at" in keys else None
@@ -2960,6 +3137,9 @@ def _row_to_reset_operation(row: sqlite3.Row) -> ResetOperationRecord:
         worker_id=row["worker_id"] if "worker_id" in keys else None,
         lease_expires_at=(
             datetime.datetime.fromisoformat(lease_raw) if lease_raw is not None else None
+        ),
+        claim_generation=(
+            int(row["claim_generation"]) if "claim_generation" in keys else 0
         ),
         created_at=datetime.datetime.fromisoformat(row["created_at"]),
         updated_at=datetime.datetime.fromisoformat(row["updated_at"]),

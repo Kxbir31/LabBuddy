@@ -9,12 +9,14 @@ from database.models import (
     ResetOperationPhase,
     ResetOperationRecord,
     ResetOperationStatus,
+    ResetWorkerClaim,
 )
 from database.repository import ReportRepository
 from services.errors import (
     InvalidResetTransitionError,
     ResetOperationActiveError,
     ResetOperationNotFoundError,
+    StaleResetClaimDomainError,
 )
 
 IDEMPOTENCY_KEY_MAX_LENGTH = 128
@@ -180,6 +182,8 @@ class ResetJournalService:
         user_id: str,
         operation_id: str,
         target_status: ResetOperationStatus,
+        *,
+        claim: ResetWorkerClaim | None = None,
     ) -> ResetOperationRecord:
         """Validate and persist a forward state transition for an owned reset operation."""
         try:
@@ -188,6 +192,7 @@ class ResetJournalService:
                 operation_id=operation_id,
                 target_status=target_status,
                 transition_validator=validate_reset_transition,
+                claim=claim,
             )
         except ResetOperationNotFoundError as exc:
             raise ResourceNotFoundError(
@@ -204,6 +209,8 @@ class ResetJournalService:
         user_id: str,
         operation_id: str,
         failure_code: str,
+        *,
+        claim: ResetWorkerClaim | None = None,
     ) -> ResetOperationRecord:
         """Mark an owned active reset operation as RECOVERY_REQUIRED with a sanitized code."""
         safe_code = sanitize_failure_code(failure_code)
@@ -215,6 +222,7 @@ class ResetJournalService:
                 transition_validator=validate_reset_transition,
                 increment_attempt=True,
                 failure_code=safe_code,
+                claim=claim,
             )
         except ResetOperationNotFoundError as exc:
             raise ResourceNotFoundError(
