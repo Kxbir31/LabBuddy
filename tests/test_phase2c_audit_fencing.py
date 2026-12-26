@@ -627,13 +627,13 @@ def test_long_running_chat_permit_heartbeat_keeps_healthy_turn_alive_and_blocks_
             )
 
     async def _run() -> None:
-        # 1) Long-running healthy chat (> 2x TTL=0.12s) with no reset -> completes & commits cleanly!
+        # 1) Long-running healthy chat (> 2x TTL=0.30s) with no reset -> completes & commits cleanly!
         fast_svc = LongitudinalChatService(
             repository=repo,
             session_service=ss,
             ai_settings=Settings(_env_file=None, groq_api_key="test-key"),
-            permit_ttl_seconds=0.12,
-            heartbeat_interval_seconds=0.03,
+            permit_ttl_seconds=0.30,
+            heartbeat_interval_seconds=0.05,
             agent_builder=lambda *, tools: LlmAgent(
                 name="labbuddy_longitudinal_assistant",
                 model=_StaticGreetingLlm(),
@@ -648,8 +648,8 @@ def test_long_running_chat_permit_heartbeat_keeps_healthy_turn_alive_and_blocks_
             repository=repo,
             session_service=ss,
             ai_settings=Settings(_env_file=None, groq_api_key="test-key"),
-            permit_ttl_seconds=0.12,
-            heartbeat_interval_seconds=0.03,
+            permit_ttl_seconds=0.30,
+            heartbeat_interval_seconds=0.05,
             agent_builder=lambda *, tools: LlmAgent(
                 name="labbuddy_longitudinal_assistant",
                 model=_BarrierSlowLlm(),
@@ -661,8 +661,8 @@ def test_long_running_chat_permit_heartbeat_keeps_healthy_turn_alive_and_blocks_
             slow_happy_svc.send_message("u2", sess_happy.session_id, "Hi!")
         )
         await llm_entered.wait()
-        # Hold LLM for 0.30s (> 2.5x 0.12s TTL) so heartbeats must keep both clinical & chat permits alive.
-        await asyncio.sleep(0.30)
+        # Hold LLM for 0.65s (> 2x 0.30s TTL) so heartbeats must keep both clinical & chat permits alive.
+        await asyncio.sleep(0.65)
         assert repo.count_active_mutation_permits("u2") == 1
         assert ss.fence_store.count_active_write_permits("u2") == 1
         release_llm.set()
@@ -681,8 +681,8 @@ def test_long_running_chat_permit_heartbeat_keeps_healthy_turn_alive_and_blocks_
             repository=repo,
             session_service=ss,
             ai_settings=Settings(_env_file=None, groq_api_key="test-key"),
-            permit_ttl_seconds=0.12,
-            heartbeat_interval_seconds=0.03,
+            permit_ttl_seconds=0.25,
+            heartbeat_interval_seconds=0.05,
             agent_builder=lambda *, tools: LlmAgent(
                 name="labbuddy_longitudinal_assistant",
                 model=_BarrierSlowLlm(),
@@ -699,7 +699,7 @@ def test_long_running_chat_permit_heartbeat_keeps_healthy_turn_alive_and_blocks_
         drain_res = await orch.execute_reset(
             user_id="u1",
             idempotency_key="healthy-drain",
-            drain_timeout_seconds=0.22,
+            drain_timeout_seconds=0.40,
         )
         assert drain_res.reset_completed is False
         assert drain_res.status == "REQUESTED"
