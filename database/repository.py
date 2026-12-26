@@ -859,6 +859,9 @@ class ReportRepository:
 
                 if operation_id is not None:
                     assert claim is not None
+                    _assert_reset_claim_in_tx(
+                        connection, user_id, claim, operation_id=operation_id
+                    )
                     op_cursor = connection.execute(
                         """
                         UPDATE user_reset_operations
@@ -872,7 +875,9 @@ class ReportRepository:
                         WHERE operation_id = ?
                           AND user_id = ?
                           AND worker_id = ?
-                          AND claim_generation = ?;
+                          AND claim_generation = ?
+                          AND lease_expires_at IS NOT NULL
+                          AND unixepoch(lease_expires_at, 'subsec') > unixepoch('now', 'subsec');
                         """,
                         (
                             ResetOperationStatus.COMPLETED.value,
@@ -887,7 +892,7 @@ class ReportRepository:
                     )
                     if op_cursor.rowcount != 1:
                         raise StaleResetClaimDomainError(
-                            "Reset operation claim was invalidated before completion."
+                            "Reset operation claim was invalidated or expired before completion."
                         )
                     connection.execute(
                         "DELETE FROM user_mutation_permits WHERE user_id = ? AND state != 'ACTIVE';",
@@ -1131,6 +1136,10 @@ class ReportRepository:
                     (operation_id, user_id),
                 ).fetchone()
                 assert updated_row is not None
+                if claim is not None and not clear_lease:
+                    _assert_reset_claim_in_tx(
+                        connection, user_id, claim, operation_id=operation_id
+                    )
                 connection.commit()
                 return _row_to_reset_operation(updated_row)
             except Exception:
@@ -1152,11 +1161,12 @@ class ReportRepository:
         try:
             connection.execute("BEGIN IMMEDIATE;")
             try:
-                now = datetime.datetime.now(datetime.timezone.utc)
-                now_iso = now.isoformat()
-                lease_until_iso = (
-                    now + datetime.timedelta(seconds=max(0.05, lease_seconds))
-                ).isoformat()
+                now_iso, lease_until_iso = connection.execute(
+                    "SELECT "
+                    "strftime('%Y-%m-%dT%H:%M:%f+00:00', unixepoch('now', 'subsec'), 'unixepoch', 'subsec'), "
+                    "strftime('%Y-%m-%dT%H:%M:%f+00:00', unixepoch('now', 'subsec') + ?, 'unixepoch', 'subsec');",
+                    (max(0.05, lease_seconds),),
+                ).fetchone()
                 row = connection.execute(
                     "SELECT * FROM user_reset_operations "
                     "WHERE operation_id = ? AND user_id = ?;",
@@ -1181,7 +1191,11 @@ class ReportRepository:
                     WHERE operation_id = ?
                       AND user_id = ?
                       AND status != ?
-                      AND (worker_id IS NULL OR lease_expires_at <= ?);
+                      AND (
+                          worker_id IS NULL
+                          OR lease_expires_at IS NULL
+                          OR unixepoch(lease_expires_at, 'subsec') <= unixepoch('now', 'subsec')
+                      );
                     """,
                     (
                         worker_id,
@@ -1190,7 +1204,6 @@ class ReportRepository:
                         operation_id,
                         user_id,
                         ResetOperationStatus.COMPLETED.value,
-                        now_iso,
                     ),
                 )
                 refreshed = connection.execute(
@@ -1213,16 +1226,17 @@ class ReportRepository:
         *,
         lease_seconds: float,
     ) -> ResetOperationRecord:
-        """Extend an active lease only if worker_id, claim_generation, and lease remain valid."""
+        """Extend an active lease using DB clock only if ownership and generation match."""
         connection = open_connection(self.db_path)
         try:
             connection.execute("BEGIN IMMEDIATE;")
             try:
-                now = datetime.datetime.now(datetime.timezone.utc)
-                now_iso = now.isoformat()
-                lease_until_iso = (
-                    now + datetime.timedelta(seconds=max(0.05, lease_seconds))
-                ).isoformat()
+                now_iso, lease_until_iso = connection.execute(
+                    "SELECT "
+                    "strftime('%Y-%m-%dT%H:%M:%f+00:00', unixepoch('now', 'subsec'), 'unixepoch', 'subsec'), "
+                    "strftime('%Y-%m-%dT%H:%M:%f+00:00', unixepoch('now', 'subsec') + ?, 'unixepoch', 'subsec');",
+                    (max(0.05, lease_seconds),),
+                ).fetchone()
                 cursor = connection.execute(
                     """
                     UPDATE user_reset_operations
@@ -1233,7 +1247,7 @@ class ReportRepository:
                       AND worker_id = ?
                       AND claim_generation = ?
                       AND lease_expires_at IS NOT NULL
-                      AND lease_expires_at > ?;
+                      AND unixepoch(lease_expires_at, 'subsec') > unixepoch('now', 'subsec');
                     """,
                     (
                         lease_until_iso,
@@ -1243,7 +1257,6 @@ class ReportRepository:
                         ResetOperationStatus.COMPLETED.value,
                         claim.worker_id,
                         claim.claim_generation,
-                        now_iso,
                     ),
                 )
                 if cursor.rowcount != 1:
@@ -3080,13 +3093,21 @@ def _assert_reset_claim_in_tx(
     *,
     operation_id: str | None = None,
 ) -> None:
-    """Verify inside an active write transaction that reset claim ownership is live."""
+    """Verify inside an active write transaction using DB clock that reset claim ownership is live."""
     target_op_id = claim.operation_id if claim is not None else operation_id
     if target_op_id is None:
         return
     row = connection.execute(
-        "SELECT status, worker_id, claim_generation, lease_expires_at "
-        "FROM user_reset_operations WHERE operation_id = ? AND user_id = ?;",
+        """
+        SELECT status, worker_id, claim_generation, lease_expires_at,
+               CASE
+                 WHEN lease_expires_at IS NOT NULL
+                  AND unixepoch(lease_expires_at, 'subsec') > unixepoch('now', 'subsec')
+                 THEN 1 ELSE 0
+               END AS lease_valid
+        FROM user_reset_operations
+        WHERE operation_id = ? AND user_id = ?;
+        """,
         (target_op_id, user_id),
     ).fetchone()
     if row is None:
@@ -3109,14 +3130,12 @@ def _assert_reset_claim_in_tx(
         raise StaleResetClaimDomainError(
             "Reset worker claim does not match target operation."
         )
-    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    lease_raw = row["lease_expires_at"]
     if (
         row["status"] == ResetOperationStatus.COMPLETED.value
         or row["worker_id"] != claim.worker_id
         or int(row["claim_generation"]) != claim.claim_generation
-        or lease_raw is None
-        or str(lease_raw) <= now_iso
+        or row["lease_expires_at"] is None
+        or int(row["lease_valid"]) != 1
     ):
         raise StaleResetClaimDomainError(
             "Reset worker claim is expired, unowned, or superseded by a newer generation."
