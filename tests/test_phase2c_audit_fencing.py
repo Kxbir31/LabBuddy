@@ -907,27 +907,20 @@ def test_transaction_started_by_a_before_takeover_rejected_at_commit_boundary(
             lease_expires_at=c_a.lease_expires_at,
         )
 
-        # Advance clock past A's lease -> B reserves Stage A & revokes Stage B WHILE A pauses right before commit!
-        paused_before_commit = asyncio.Event()
-        allow_a_commit = asyncio.Event()
+        # Case 1: Pause A right before entering BEGIN IMMEDIATE in chat DB while B runs Stage A + Stage B.
+        paused_before_begin = asyncio.Event()
+        allow_a_begin = asyncio.Event()
         orig_get_conn = ss._get_db_connection
         from contextlib import asynccontextmanager
 
         @asynccontextmanager
-        async def _pause_before_commit_conn() -> Any:
+        async def _pause_before_begin_conn() -> Any:
+            paused_before_begin.set()
+            await asyncio.wait_for(allow_a_begin.wait(), timeout=5.0)
             async with orig_get_conn() as proxy:
-                if hasattr(proxy, "commit"):
-                    orig_commit = proxy.commit
-
-                    async def _gated_commit() -> None:
-                        paused_before_commit.set()
-                        await asyncio.wait_for(allow_a_commit.wait(), timeout=5.0)
-                        await orig_commit()
-
-                    proxy.commit = _gated_commit
                 yield proxy
 
-        ss._get_db_connection = _pause_before_commit_conn  # type: ignore[method-assign]
+        ss._get_db_connection = _pause_before_begin_conn  # type: ignore[method-assign]
         try:
             async def _a_delete() -> None:
                 with bind_chat_reset_claim(chat_a):
@@ -936,24 +929,74 @@ def test_transaction_started_by_a_before_takeover_rejected_at_commit_boundary(
                     )
 
             a_task = asyncio.create_task(_a_delete())
-            await asyncio.wait_for(paused_before_commit.wait(), timeout=5.0)
+            await asyncio.wait_for(paused_before_begin.wait(), timeout=5.0)
 
-            # A is paused inside BEGIN IMMEDIATE (SQL DELETE already executed, not yet committed!).
-            # Clock moves past lease; B runs Stage A + Stage B (closing/revoking in chat DB)!
-            # Note: SQLite file-level BEGIN IMMEDIATE lock held by A blocks B ONLY while uncommitted if WAL/DEFERRED?
-            # Actually SQLite BEGIN IMMEDIATE holds the write lock on chat_db until A rolls back or commits!
-            # So wait: A holds chat_db write lock while paused inside delete_session, meaning B runs Stage A (clinical DB!)
-            # before A finishes, and B cannot run Stage B until A exits chat_db lock.
-            # So test Stage A -> A runs clinical delete (rollback) AND test B revoking BEFORE A enters commit!
+            # Clock advances -> B reserves Stage A and revokes A's chat ownership (Stage B).
             clock_state["t"] = now + datetime.timedelta(seconds=10)
             r2, ok2 = repo.reserve_reset_takeover("u1", op.operation_id, worker_id="wB", lease_seconds=10.0)
             assert ok2 is True and r2.claim_generation == 2
+            _cg2, rfg2 = ss.fence_store.revoke_chat_reset_ownership(
+                "u1",
+                operation_id=op.operation_id,
+                reserved_generation=r2.claim_generation,
+                pending_worker_id="wB",
+            )
+            assert rfg2 > rfg1
 
-            allow_a_commit.set()
-            await a_task
+            allow_a_begin.set()
+            with pytest.raises(StaleMutationPermitDomainError):
+                await a_task
         finally:
             ss._get_db_connection = orig_get_conn  # type: ignore[method-assign]
 
+        # Session and event must still exist (A's DELETE never committed).
+        assert _count_chat_rows(chat_db, "u1") == (1, 1, 1)
+
+        # Case 2: Verify pre-commit re-verification inside _FencedConnectionProxy.commit() rolls back DELETE.
+        # Activate B so B has a valid chat claim, pause B before commit, mutate fence row, and confirm rollback.
+        act_b = repo.activate_reset_takeover(
+            "u1", op.operation_id, worker_id="wB", claim_generation=r2.claim_generation, lease_seconds=10.0
+        )
+        c_b = ResetOrchestrator._make_claim(act_b)
+        chat_b = ss.fence_store.activate_chat_reset_ownership(
+            "u1",
+            operation_id=op.operation_id,
+            claim_generation=c_b.claim_generation,
+            worker_id="wB",
+            expected_reset_fence_generation=rfg2,
+            lease_expires_at=c_b.lease_expires_at,
+        )
+
+        @asynccontextmanager
+        async def _revoke_before_commit_conn() -> Any:
+            async with orig_get_conn() as proxy:
+                if hasattr(proxy, "commit"):
+                    orig_commit = proxy.commit
+
+                    async def _tampered_commit() -> None:
+                        # Simulate in-transaction or pre-commit revocation visibility prior to commit().
+                        await proxy.execute(
+                            "UPDATE chat_user_gates SET reset_fence_generation = reset_fence_generation + 1, "
+                            "active_reset_state = 'REVOKED', active_reset_worker_id = NULL WHERE user_id = ?",
+                            ("u1",),
+                        )
+                        await orig_commit()
+
+                    proxy.commit = _tampered_commit
+                yield proxy
+
+        ss._get_db_connection = _revoke_before_commit_conn  # type: ignore[method-assign]
+        try:
+            with pytest.raises(StaleMutationPermitDomainError):
+                with bind_chat_reset_claim(chat_b):
+                    await ss.delete_session(
+                        app_name=CHAT_APP_NAME, user_id="u1", session_id=sess.id
+                    )
+        finally:
+            ss._get_db_connection = orig_get_conn  # type: ignore[method-assign]
+
+        # Rolled-back DELETE leaves the session and event completely intact.
+        assert _count_chat_rows(chat_db, "u1") == (1, 1, 1)
         await ss.close()
 
     asyncio.run(_run())
