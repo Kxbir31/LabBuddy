@@ -350,7 +350,10 @@ def test_two_phase_handoff_revocation_and_clock_rollback_immunity(
                     app_name=CHAT_APP_NAME, user_id="u1", session_id=sess_id
                 )
         with pytest.raises(StaleResetClaimDomainError):
-            fence.delete_user_state("u1", claim=chat_claim_a)
+            with bind_chat_reset_claim(chat_claim_a):
+                await ss.delete_user_states_for_reset(
+                    app_name=CHAT_APP_NAME, user_id="u1"
+                )
 
         # (6) B ALSO cannot delete chat sessions or user_states before Stage D activation!
         premature_b_claim = ResetChatFenceClaim(
@@ -368,7 +371,10 @@ def test_two_phase_handoff_revocation_and_clock_rollback_immunity(
                     app_name=CHAT_APP_NAME, user_id="u1", session_id=sess_id
                 )
         with pytest.raises(StaleResetClaimDomainError):
-            fence.delete_user_state("u1", claim=premature_b_claim)
+            with bind_chat_reset_claim(premature_b_claim):
+                await ss.delete_user_states_for_reset(
+                    app_name=CHAT_APP_NAME, user_id="u1"
+                )
         assert _count_chat_rows(chat_db, "u1") == (1, 1, 1)
 
         # (7) Advance clock only slightly (or keep as-is); Stage C -> Stage D completes cleanly for B.
@@ -494,7 +500,9 @@ def test_crash_and_restart_recovery_after_every_handoff_stage(
                             await ss1.delete_session(
                                 app_name=CHAT_APP_NAME, user_id="u1", session_id=sess_id
                             )
-                        fence1.delete_user_state("u1", claim=chat_c1)
+                            await ss1.delete_user_states_for_reset(
+                                app_name=CHAT_APP_NAME, user_id="u1"
+                            )
                         journal1.transition_operation(
                             "u1",
                             op.operation_id,
