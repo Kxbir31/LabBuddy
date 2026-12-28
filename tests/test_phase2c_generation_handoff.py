@@ -74,7 +74,7 @@ class _FakeClock:
             return self._now
 
 
-def _seed_user_report(repo: ReportRepository, user_id: str, email: str) -> str:
+def _seed_user_report(repo: ReportRepository, user_id: str, email: str) -> None:
     repo.create_user(user_id, email, f"User {user_id}", "hash")
     repo.create_session(
         f"tok-keep-{user_id}",
@@ -82,47 +82,60 @@ def _seed_user_report(repo: ReportRepository, user_id: str, email: str) -> str:
         datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1),
     )
     ingested = IngestedReport(
+        file_name="lab.pdf",
+        file_hash=f"hash-{user_id}-{uuid.uuid4().hex[:8]}",
+        page_texts=["Acme Labs"],
+        raw_rows=[],
         metadata=ReportMetadata(
-            file_hash=f"hash-{user_id}-{uuid.uuid4().hex[:8]}",
-            file_size_bytes=512,
-            page_count=1,
-            original_filename="lab.pdf",
-            collection_date=LabeledDate(
-                raw_text="2026-06-01",
-                normalized_date="2026-06-01",
-                label="Collection",
+            report_date=LabeledDate(
+                value=datetime.date(2026, 6, 1),
+                label="Report Date",
+                is_ambiguous=False,
             ),
-            report_date=None,
-            resolved_date="2026-06-01",
-            date_source=DateSource.COLLECTION_DATE,
             lab_name="Acme Labs",
-        ),
-        raw_text="Hemoglobin 13.8 g/dL",
-        parse_outcome=ParseOutcome(
-            status=ParseStatus.PARSED,
-            results=[
-                ParsedResult(
-                    raw_test_name="Hemoglobin",
-                    canonical_parameter_id="hemoglobin",
-                    raw_value="13.8",
-                    numeric_value=13.8,
-                    raw_unit="g/dL",
-                    normalized_unit="g/dL",
-                    parsed_range=ParsedRange(
-                        range_type=RangeType.BOUNDED,
-                        low=12.0,
-                        high=16.0,
-                    ),
-                    status=ResultStatus.NORMAL,
-                    extraction_method=ExtractionMethod.TABLE,
-                    source=SourceInfo(page_number=1, raw_line="Hemoglobin 13.8 g/dL"),
-                )
-            ],
-            unparsed_rows=[],
+            page_count=1,
         ),
     )
-    saved = repo.save_report(ingested, user_id=user_id, rebuild_memory=True)
-    return saved.report_id
+    parse_outcome = ParseOutcome(
+        results=[
+            ParsedResult(
+                original_name="Hemoglobin",
+                test_id="CBC_HEMOGLOBIN",
+                canonical_name="Hemoglobin",
+                value=13.8,
+                value_text="13.8",
+                unit="g/dL",
+                unit_normalized="g/dL",
+                value_canonical=13.8,
+                reference=ParsedRange(
+                    low=12.0,
+                    high=16.0,
+                    range_type=RangeType.TWO_SIDED,
+                    original_text="12.0 - 16.0",
+                ),
+                ref_low_canonical=12.0,
+                ref_high_canonical=16.0,
+                status=ResultStatus.NORMAL,
+                parse_status=ParseStatus.VERIFIED,
+                review_reasons=[],
+                source=SourceInfo(
+                    page_number=1,
+                    position=1,
+                    method=ExtractionMethod.TABLE,
+                    raw_text="Hemoglobin 13.8 g/dL",
+                ),
+            )
+        ],
+        unparsed_rows=[],
+    )
+    repo.save_report(
+        user_id,
+        ingested,
+        parse_outcome,
+        datetime.date(2026, 6, 1),
+        DateSource.PARSED,
+        rebuild_memory=True,
+    )
 
 
 async def _seed_chat_session(
@@ -784,7 +797,7 @@ def test_v6_to_v7_migration_preserves_existing_reset_operations(tmp_path: Path) 
             for stmt in V6_DDL_STATEMENTS:
                 conn.execute(stmt)
             conn.execute(
-                "INSERT INTO users (user_id, email, display_name, password_hash, created_at) "
+                "INSERT INTO users (id, email, full_name, password_hash, created_at) "
                 "VALUES ('u1', 'u1@example.com', 'U1', 'h', '2026-07-01T00:00:00+00:00')"
             )
             conn.execute(
