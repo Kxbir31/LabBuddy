@@ -303,7 +303,12 @@ def test_two_phase_handoff_revocation_and_clock_rollback_immunity(
         with pytest.raises(StaleResetClaimDomainError):
             repo.close_mutation_gate("u1", op.operation_id, claim=claim_a)
         with pytest.raises(StaleResetClaimDomainError):
-            repo.reopen_mutation_gate("u1", op.operation_id, claim=claim_a)
+            journal.transition_operation(
+                "u1",
+                op.operation_id,
+                ResetOperationStatus.COMPLETED,
+                claim=claim_a,
+            )
         with pytest.raises(StaleResetClaimDomainError):
             repo.renew_reset_claim(claim_a, lease_seconds=30.0)
         with pytest.raises(StaleResetClaimDomainError):
@@ -537,12 +542,18 @@ def test_crash_and_restart_recovery_after_every_handoff_stage(
             assert op.operation_id in recovered
 
         # Normal clinical & chat writes must work again once reset completed.
-        assert not repo2.is_mutation_gate_closed("u1")
+        permit = repo2.acquire_mutation_permit("u1", "post_reset_check", ttl_seconds=10.0)
+        repo2.release_mutation_permit(permit.permit_id)
         with open_connection(clin_db) as conn:
             row = conn.execute(
                 "SELECT COUNT(*) AS cnt FROM users WHERE id = ?", ("u1",)
             ).fetchone()
             assert int(row["cnt"]) == 1
+            gate_row = conn.execute(
+                "SELECT admission_closed FROM user_mutation_gates WHERE user_id = ?",
+                ("u1",),
+            ).fetchone()
+            assert gate_row is None or int(gate_row["admission_closed"]) == 0
         await ss2.close()
 
     asyncio.run(_setup_and_recover())
@@ -769,9 +780,9 @@ def test_stale_heartbeat_stale_gate_reopen_and_completed_operation_cannot_reopen
                 "u1", op.operation_id, worker_id="wA", claim_generation=1, lease_seconds=30.0
             )
         with pytest.raises(StaleResetClaimDomainError):
-            repo.reopen_mutation_gate("u1", op.operation_id, claim=claim_a)
+            repo.close_mutation_gate("u1", op.operation_id, claim=claim_a)
 
-        # A cannot reopen clinical gate even using stale claim B after completion.
+        # A cannot reopen clinical gate or re-run completion even using stale claim B after completion.
         stale_claim_b = ResetWorkerClaim(
             operation_id=op.operation_id,
             user_id="u1",
@@ -782,7 +793,7 @@ def test_stale_heartbeat_stale_gate_reopen_and_completed_operation_cannot_reopen
         with pytest.raises(StaleResetClaimDomainError):
             repo.delete_all_user_data("u1", operation_id=op.operation_id, claim=stale_claim_b)
         with pytest.raises(StaleResetClaimDomainError):
-            repo.reopen_mutation_gate("u1", op.operation_id, claim=stale_claim_b)
+            repo.close_mutation_gate("u1", op.operation_id, claim=stale_claim_b)
 
         await ss.close()
 
