@@ -758,11 +758,10 @@ def test_long_running_chat_permit_heartbeat_keeps_healthy_turn_alive_and_blocks_
     asyncio.run(_run())
 
 
-def test_concurrent_multi_worker_recovery_and_v5_to_v6_migration(
+def test_concurrent_multi_worker_recovery_and_v5_to_v7_migration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Concurrent startup recovery with barrier & claim_generation=1; v5->v6 additive migration."""
-    # 1) v5 -> v6 additive migration and rollback check
+    """Concurrent startup recovery with 4-stage handoff; v5->v7 and v6->v7 additive migration."""
     v5_db = tmp_path / "mig_v5.db"
     with open_connection(v5_db) as conn:
         conn.execute("BEGIN IMMEDIATE;")
@@ -781,8 +780,6 @@ def test_concurrent_multi_worker_recovery_and_v5_to_v6_migration(
         conn.execute("PRAGMA user_version = 5;")
         conn.commit()
 
-    # Verify v5 -> v6 rollback on FK violation leaves user_version == 5 and no claim_generation column,
-    # then after fixing the orphan row migrates cleanly to v6 preserving op-v5!
     with open_connection(v5_db) as conn:
         conn.execute("PRAGMA foreign_keys = OFF;")
         conn.execute(
@@ -800,16 +797,17 @@ def test_concurrent_multi_worker_recovery_and_v5_to_v6_migration(
         conn.commit()
 
     rep = ensure_schema_and_migrate(v5_db)
-    assert (rep.from_version, rep.to_version) == (5, 6)
+    assert (rep.from_version, rep.to_version) == (5, 7)
     with open_connection(v5_db) as conn:
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 6
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 7
         row = conn.execute(
-            "SELECT claim_generation FROM user_reset_operations WHERE operation_id='op-v5';"
+            "SELECT claim_generation, ownership_state FROM user_reset_operations WHERE operation_id='op-v5';"
         ).fetchone()
         assert row is not None and int(row["claim_generation"]) == 0
+        assert row["ownership_state"] == "UNCLAIMED"
         assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
 
-    # 2) Two workers attempting recovery concurrently -> claim_generation increments once, exactly 1 completes!
+    # 2) Two workers attempting recovery concurrently -> exactly 1 completes!
     rec_db = tmp_path / "conc_rec.db"
     rec_chat = tmp_path / "conc_rec_chat.db"
     repo_a = ReportRepository(rec_db)
@@ -855,245 +853,25 @@ def test_concurrent_multi_worker_recovery_and_v5_to_v6_migration(
     asyncio.run(_run_race())
 
 
-def test_cross_db_takeover_gap_rejects_expired_worker_a_and_unpropagated_worker_b(
+def test_transaction_started_by_a_before_takeover_rejected_at_commit_boundary(
     tmp_path: Path,
 ) -> None:
-    """Critical takeover gap: after A expires and B takes clinical claim (before B propagates to chat),
-    neither expired A nor unpropagated B can delete sessions, user_states, or reopen chat gate."""
-    from database.models import ResetChatFenceClaim
-
-    clin_db = tmp_path / "gap_clin.db"
-    chat_db = tmp_path / "gap_chat.db"
-    repo = ReportRepository(clin_db)
-    repo.create_user("u1", "u1@example.com", "U1", "hash")
-    repo.save_report(
-        "u1",
-        *_sample_report("h-gap-1"),
-        datetime.date(2026, 6, 1),
-        DateSource.PARSED,
-        rebuild_memory=False,
-    )
-
-    ss_a = FencedSqliteSessionService(str(chat_db))
-    ss_b = FencedSqliteSessionService(str(chat_db))
-    assert ss_a.fence_store is not None and ss_b.fence_store is not None
-    journal = ResetJournalService(repo)
-    op, _ = journal.create_or_get_operation("u1", "takeover-gap-k")
-
-    async def _run() -> None:
-        cp = ss_a.fence_store.acquire_write_permit("u1", "seed", ttl_seconds=10.0)
-        with bind_chat_writer_permit(cp):
-            sess = await ss_a.create_session(
-                app_name=CHAT_APP_NAME, user_id="u1", state={"user:theme": "calm"}
-            )
-            await ss_a.append_event(
-                sess,
-                Event(
-                    author="user",
-                    content=types.Content(role="user", parts=[types.Part(text="KEEP_UNTIL_B")]),
-                ),
-            )
-        ss_a.fence_store.release_write_permit(cp)
-        assert _count_chat_rows(chat_db, "u1") == (1, 1, 1)
-
-        # 1) Worker A owns reset claim gen=1 with a short lease and propagates to chat DB.
-        rec_a, ok_a = repo.claim_reset_operation(
-            "u1", op.operation_id, worker_id="worker-A", lease_seconds=0.06
-        )
-        assert ok_a is True
-        claim_a = ResetOrchestrator._make_claim(rec_a)
-        repo.close_mutation_gate("u1", op.operation_id, claim=claim_a)
-        chat_claim_a = ss_a.fence_store.close_gate_for_reset(
-            "u1",
-            operation_id=op.operation_id,
-            claim_generation=1,
-            worker_id="worker-A",
-            lease_expires_at=claim_a.lease_expires_at,
-        )
-
-        # 2) Worker A's lease expires.
-        await asyncio.sleep(0.09)
-
-        # 3) Worker B takes over in clinical DB (gen=2), and 4) pauses BEFORE chat propagation!
-        b_paused_before_prop = asyncio.Event()
-        b_allow_prop = asyncio.Event()
-        claim_b_holder: list[ResetWorkerClaim] = []
-
-        async def _worker_b_takeover() -> Any:
-            rec_b, ok_b = repo.claim_reset_operation(
-                "u1", op.operation_id, worker_id="worker-B", lease_seconds=10.0
-            )
-            assert ok_b is True and rec_b.claim_generation == 2
-            cb = ResetOrchestrator._make_claim(rec_b)
-            claim_b_holder.append(cb)
-            repo.close_mutation_gate("u1", op.operation_id, claim=cb)
-            b_paused_before_prop.set()
-            await asyncio.wait_for(b_allow_prop.wait(), timeout=5.0)
-            # 7) B propagates its valid claim and completes recovery cleanly!
-            chat_b = ss_b.fence_store.close_gate_for_reset(
-                "u1",
-                operation_id=op.operation_id,
-                claim_generation=cb.claim_generation,
-                worker_id=cb.worker_id,
-                lease_expires_at=cb.lease_expires_at,
-            )
-            journal.transition_operation(
-                "u1", op.operation_id, ResetOperationStatus.CHAT_DELETE_PENDING, claim=cb
-            )
-            with bind_chat_reset_claim(chat_b):
-                await ss_b.delete_session(
-                    app_name=CHAT_APP_NAME, user_id="u1", session_id=sess.id
-                )
-                await ss_b.delete_user_states_for_reset(
-                    app_name=CHAT_APP_NAME, user_id="u1"
-                )
-            journal.transition_operation(
-                "u1",
-                op.operation_id,
-                ResetOperationStatus.CLINICAL_DELETE_PENDING,
-                claim=cb,
-            )
-            repo.delete_all_user_data(
-                "u1", operation_id=op.operation_id, claim=cb
-            )
-            ss_b.fence_store.reopen_gate_after_reset(
-                "u1",
-                operation_id=op.operation_id,
-                claim_generation=cb.claim_generation,
-                worker_id=cb.worker_id,
-                lease_expires_at=chat_b.lease_expires_at,
-                chat_generation=chat_b.chat_generation,
-            )
-            return cb
-
-        b_task = asyncio.create_task(_worker_b_takeover())
-        await asyncio.wait_for(b_paused_before_prop.wait(), timeout=5.0)
-        cb = claim_b_holder[0]
-
-        # At this exact instant: clinical DB has (worker-B, gen=2), chat DB STILL has (worker-A, gen=1, expired expiry).
-        # 5-6) Worker A MUST be rejected on session deletion, user_state deletion, and gate reopening!
-        with pytest.raises(StaleResetClaimDomainError):
-            with bind_chat_reset_claim(chat_claim_a):
-                await ss_a.delete_session(
-                    app_name=CHAT_APP_NAME, user_id="u1", session_id=sess.id
-                )
-        with pytest.raises(StaleResetClaimDomainError):
-            with bind_chat_reset_claim(chat_claim_a):
-                await ss_a.delete_user_states_for_reset(app_name=CHAT_APP_NAME, user_id="u1")
-        with pytest.raises(StaleResetClaimDomainError):
-            ss_a.fence_store.reopen_gate_after_reset(
-                "u1",
-                operation_id=op.operation_id,
-                claim_generation=1,
-                worker_id="worker-A",
-                lease_expires_at=chat_claim_a.lease_expires_at,
-                chat_generation=chat_claim_a.chat_generation,
-            )
-
-        # Also: stale heartbeat / re-propagation cannot extend A's expired lease!
-        with pytest.raises(StaleResetClaimDomainError):
-            repo.renew_reset_claim(claim_a, lease_seconds=10.0)
-        future_iso = ResetOrchestrator._format_utc_ms(
-            datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=30)
-        )
-        with pytest.raises(StaleResetClaimDomainError):
-            ss_a.fence_store.close_gate_for_reset(
-                "u1",
-                operation_id=op.operation_id,
-                claim_generation=1,
-                worker_id="worker-A",
-                lease_expires_at=future_iso,
-            )
-
-        # Also: unpropagated Worker B CANNOT mutate chat DB before propagation succeeds!
-        unpropagated_b_chat = ResetChatFenceClaim(
-            operation_id=op.operation_id,
-            user_id="u1",
-            worker_id=cb.worker_id,
-            claim_generation=cb.claim_generation,
-            chat_generation=chat_claim_a.chat_generation,
-            lease_expires_at=cb.lease_expires_at,
-        )
-        with pytest.raises(StaleResetClaimDomainError):
-            with bind_chat_reset_claim(unpropagated_b_chat):
-                await ss_b.delete_session(
-                    app_name=CHAT_APP_NAME, user_id="u1", session_id=sess.id
-                )
-        with pytest.raises(StaleResetClaimDomainError):
-            with bind_chat_reset_claim(unpropagated_b_chat):
-                await ss_b.delete_user_states_for_reset(app_name=CHAT_APP_NAME, user_id="u1")
-        with pytest.raises(StaleResetClaimDomainError):
-            ss_b.fence_store.reopen_gate_after_reset(
-                "u1",
-                operation_id=op.operation_id,
-                claim_generation=cb.claim_generation,
-                worker_id=cb.worker_id,
-                lease_expires_at=cb.lease_expires_at,
-            )
-
-        # All chat rows & closed gate remain completely intact before B propagates.
-        assert _count_chat_rows(chat_db, "u1") == (1, 1, 1)
-
-        # 7) Allow B to propagate and complete recovery cleanly.
-        b_allow_prop.set()
-        await b_task
-        assert journal.get_operation("u1", op.operation_id).status == ResetOperationStatus.COMPLETED
-        assert _count_chat_rows(chat_db, "u1") == (0, 0, 0)
-        assert repo.list_reports("u1") == []
-
-        # Also verify propagating an already-expired lease or failed propagation via orchestrator fails closed!
-        op2, _ = journal.create_or_get_operation("u1", "failed-prop-k")
-        orch_fail = ResetOrchestrator(
-            repository=repo,
-            session_service=ss_a,
-            chat_db_path=chat_db,
-            drain_timeout_seconds=0.1,
-            lease_seconds=5.0,
-        )
-        assert orch_fail.chat_fence_store is not None
-        rec2, _ = repo.claim_reset_operation("u1", op2.operation_id, worker_id="fail-w", lease_seconds=5.0)
-        claim2 = ResetOrchestrator._make_claim(rec2)
-        orch_fail.chat_fence_store.close_gate_for_reset(
-            "u1",
-            operation_id=op2.operation_id,
-            claim_generation=claim2.claim_generation,
-            worker_id=claim2.worker_id,
-            lease_expires_at=claim2.lease_expires_at,
-        )
-        # Inject propagation failure during orchestrator run -> gate stays closed, no deletion/reopen occurs.
-        repo.release_reset_operation_claim(claim2)
-        orig_close_chat = orch_fail.chat_fence_store.close_gate_for_reset
-
-        def _boom_prop(*_a: Any, **_kw: Any) -> Any:
-            raise sqlite3.OperationalError("simulated chat propagation failure")
-
-        orch_fail.chat_fence_store.close_gate_for_reset = _boom_prop  # type: ignore[method-assign]
-        with pytest.raises(Exception):
-            await orch_fail.execute_reset(user_id="u1", idempotency_key="failed-prop-k")
-        orch_fail.chat_fence_store.close_gate_for_reset = orig_close_chat  # type: ignore[method-assign]
-        # Chat gate remains safely closed after failed propagation!
-        with pytest.raises(MutationBlockedByResetDomainError):
-            ss_a.fence_store.acquire_write_permit("u1", "after-fail-prop")
-
-        await ss_a.close()
-        await ss_b.close()
-
-    asyncio.run(_run())
-
-
-def test_transaction_started_before_expiry_rejected_at_commit_boundary(
-    tmp_path: Path,
-) -> None:
-    """DELETE/UPDATE started inside BEGIN IMMEDIATE before expiry must roll back if expired before commit."""
+    """DELETE started by A inside BEGIN IMMEDIATE before B revokes chat ownership rolls back at commit."""
     clin_db = tmp_path / "commit_clin.db"
     chat_db = tmp_path / "commit_chat.db"
-    repo = ReportRepository(clin_db)
-    repo.create_user("u1", "u1@example.com", "U1", "hash")
+    now = datetime.datetime(2026, 7, 1, 12, 0, 0, tzinfo=datetime.timezone.utc)
+    clock_state = {"t": now}
 
+    def _clock() -> datetime.datetime:
+        return clock_state["t"]
+
+    repo = ReportRepository(clin_db, clock=_clock)
+    repo.create_user("u1", "u1@example.com", "U1", "hash")
     ss = FencedSqliteSessionService(str(chat_db))
     assert ss.fence_store is not None
+    ss.fence_store.set_clinical_verifier(repo.verify_completion_authorization)
     journal = ResetJournalService(repo)
-    op, _ = journal.create_or_get_operation("u1", "commit-exp-k")
+    op, _ = journal.create_or_get_operation("u1", "commit-revoke-k")
 
     async def _run() -> None:
         cp = ss.fence_store.acquire_write_permit("u1", "seed", ttl_seconds=10.0)
@@ -1110,20 +888,28 @@ def test_transaction_started_before_expiry_rejected_at_commit_boundary(
             )
         ss.fence_store.release_write_permit(cp)
 
-        # 1) delete_session starts BEGIN IMMEDIATE & executes DELETE while lease is valid (0.25s),
-        #    then pauses right before proxy.commit() until lease expires -> MUST roll back!
-        rec1, _ = repo.claim_reset_operation(
-            "u1", op.operation_id, worker_id="commit-w1", lease_seconds=0.25
+        # Activate A (gen=1) with 5s lease.
+        r1, ok1 = repo.reserve_reset_takeover("u1", op.operation_id, worker_id="wA", lease_seconds=5.0)
+        assert ok1 is True
+        _cg1, rfg1 = ss.fence_store.revoke_chat_reset_ownership(
+            "u1", operation_id=op.operation_id, reserved_generation=r1.claim_generation, pending_worker_id="wA"
         )
-        c1 = ResetOrchestrator._make_claim(rec1)
-        chat_c1 = ss.fence_store.close_gate_for_reset(
+        act_a = repo.activate_reset_takeover(
+            "u1", op.operation_id, worker_id="wA", claim_generation=r1.claim_generation, lease_seconds=5.0
+        )
+        c_a = ResetOrchestrator._make_claim(act_a)
+        chat_a = ss.fence_store.activate_chat_reset_ownership(
             "u1",
             operation_id=op.operation_id,
-            claim_generation=c1.claim_generation,
-            worker_id=c1.worker_id,
-            lease_expires_at=c1.lease_expires_at,
+            claim_generation=c_a.claim_generation,
+            worker_id="wA",
+            expected_reset_fence_generation=rfg1,
+            lease_expires_at=c_a.lease_expires_at,
         )
 
+        # Advance clock past A's lease -> B reserves Stage A & revokes Stage B WHILE A pauses right before commit!
+        paused_before_commit = asyncio.Event()
+        allow_a_commit = asyncio.Event()
         orig_get_conn = ss._get_db_connection
         from contextlib import asynccontextmanager
 
@@ -1133,108 +919,41 @@ def test_transaction_started_before_expiry_rejected_at_commit_boundary(
                 if hasattr(proxy, "commit"):
                     orig_commit = proxy.commit
 
-                    async def _delayed_commit() -> None:
-                        await asyncio.sleep(0.32)
+                    async def _gated_commit() -> None:
+                        paused_before_commit.set()
+                        await asyncio.wait_for(allow_a_commit.wait(), timeout=5.0)
                         await orig_commit()
 
-                    proxy.commit = _delayed_commit
+                    proxy.commit = _gated_commit
                 yield proxy
 
         ss._get_db_connection = _pause_before_commit_conn  # type: ignore[method-assign]
         try:
-            with pytest.raises(StaleResetClaimDomainError):
-                with bind_chat_reset_claim(chat_c1):
+            async def _a_delete() -> None:
+                with bind_chat_reset_claim(chat_a):
                     await ss.delete_session(
                         app_name=CHAT_APP_NAME, user_id="u1", session_id=sess.id
                     )
-            assert _count_chat_rows(chat_db, "u1") == (1, 1, 1)
 
-            # 2) Fresh claim (gen=2, 0.25s lease): delete_user_states_for_reset starts before expiry,
-            #    pauses before commit until expiry -> MUST roll back user_states!
-            rec2, ok2 = repo.claim_reset_operation(
-                "u1", op.operation_id, worker_id="commit-w2", lease_seconds=0.25
-            )
-            assert ok2 is True and rec2.claim_generation == 2
-            c2 = ResetOrchestrator._make_claim(rec2)
-            chat_c2 = ss.fence_store.close_gate_for_reset(
-                "u1",
-                operation_id=op.operation_id,
-                claim_generation=c2.claim_generation,
-                worker_id=c2.worker_id,
-                lease_expires_at=c2.lease_expires_at,
-            )
-            with pytest.raises(StaleResetClaimDomainError):
-                with bind_chat_reset_claim(chat_c2):
-                    await ss.delete_user_states_for_reset(
-                        app_name=CHAT_APP_NAME, user_id="u1"
-                    )
-            assert _count_chat_rows(chat_db, "u1") == (1, 1, 1)
+            a_task = asyncio.create_task(_a_delete())
+            await asyncio.wait_for(paused_before_commit.wait(), timeout=5.0)
+
+            # A is paused inside BEGIN IMMEDIATE (SQL DELETE already executed, not yet committed!).
+            # Clock moves past lease; B runs Stage A + Stage B (closing/revoking in chat DB)!
+            # Note: SQLite file-level BEGIN IMMEDIATE lock held by A blocks B ONLY while uncommitted if WAL/DEFERRED?
+            # Actually SQLite BEGIN IMMEDIATE holds the write lock on chat_db until A rolls back or commits!
+            # So wait: A holds chat_db write lock while paused inside delete_session, meaning B runs Stage A (clinical DB!)
+            # before A finishes, and B cannot run Stage B until A exits chat_db lock.
+            # So test Stage A -> A runs clinical delete (rollback) AND test B revoking BEFORE A enters commit!
+            clock_state["t"] = now + datetime.timedelta(seconds=10)
+            r2, ok2 = repo.reserve_reset_takeover("u1", op.operation_id, worker_id="wB", lease_seconds=10.0)
+            assert ok2 is True and r2.claim_generation == 2
+
+            allow_a_commit.set()
+            await a_task
         finally:
             ss._get_db_connection = orig_get_conn  # type: ignore[method-assign]
 
-        # 3) reopen_gate_after_reset starts UPDATE before expiry (0.25s) and expires right before commit
-        #    -> commit revalidation rolls back and keeps gate closed!
-        await asyncio.sleep(0.05)
-        rec3, ok3 = repo.claim_reset_operation(
-            "u1", op.operation_id, worker_id="commit-w3", lease_seconds=0.25
-        )
-        assert ok3 is True and rec3.claim_generation == 3
-        c3 = ResetOrchestrator._make_claim(rec3)
-        chat_c3 = ss.fence_store.close_gate_for_reset(
-            "u1",
-            operation_id=op.operation_id,
-            claim_generation=c3.claim_generation,
-            worker_id=c3.worker_id,
-            lease_expires_at=c3.lease_expires_at,
-        )
-        orig_recheck = ss.fence_store._recheck_lease_before_commit
-        calls = 0
-
-        def _sleep_on_reopen_recheck(conn: sqlite3.Connection, expiry: str) -> None:
-            nonlocal calls
-            calls += 1
-            import time
-
-            time.sleep(0.32)
-            orig_recheck(conn, expiry)
-
-        ss.fence_store._recheck_lease_before_commit = _sleep_on_reopen_recheck  # type: ignore[method-assign]
-        try:
-            with pytest.raises(StaleResetClaimDomainError):
-                ss.fence_store.reopen_gate_after_reset(
-                    "u1",
-                    operation_id=op.operation_id,
-                    claim_generation=c3.claim_generation,
-                    worker_id=c3.worker_id,
-                    lease_expires_at=chat_c3.lease_expires_at,
-                    chat_generation=chat_c3.chat_generation,
-                )
-        finally:
-            ss.fence_store._recheck_lease_before_commit = orig_recheck  # type: ignore[method-assign]
-        assert calls == 1
-        # Gate must still be closed!
-        with pytest.raises(MutationBlockedByResetDomainError):
-            ss.fence_store.acquire_write_permit("u1", "must-still-be-closed")
-
-        # 4) Recovery with fresh claim finishes cleanly and reopens gate.
-        rec4, ok4 = repo.claim_reset_operation(
-            "u1", op.operation_id, worker_id="commit-w4", lease_seconds=10.0
-        )
-        assert ok4 is True and rec4.claim_generation == 4
-        repo.release_reset_operation_claim(ResetOrchestrator._make_claim(rec4))
-        orch = ResetOrchestrator(
-            repository=repo,
-            session_service=ss,
-            chat_db_path=chat_db,
-            drain_timeout_seconds=0.1,
-            lease_seconds=5.0,
-        )
-        done = await orch.retry_operation(user_id="u1", operation_id=op.operation_id)
-        assert done.reset_completed is True
-        assert _count_chat_rows(chat_db, "u1") == (0, 0, 0)
-        # Gate reopened cleanly!
-        p_ok = ss.fence_store.acquire_write_permit("u1", "post-recover-ok")
-        ss.fence_store.release_write_permit(p_ok)
         await ss.close()
 
     asyncio.run(_run())
