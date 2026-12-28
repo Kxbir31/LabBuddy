@@ -76,7 +76,11 @@ class _FakeClock:
 
 def _seed_user_report(repo: ReportRepository, user_id: str, email: str) -> str:
     repo.create_user(user_id, email, f"User {user_id}", "hash")
-    repo.create_user_session(user_id, f"tok-keep-{user_id}", 60)
+    repo.create_session(
+        f"tok-keep-{user_id}",
+        user_id,
+        datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1),
+    )
     ingested = IngestedReport(
         metadata=ReportMetadata(
             file_hash=f"hash-{user_id}-{uuid.uuid4().hex[:8]}",

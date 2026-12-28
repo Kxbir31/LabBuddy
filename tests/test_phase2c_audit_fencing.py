@@ -944,7 +944,7 @@ def test_transaction_started_by_a_before_takeover_rejected_at_commit_boundary(
             assert rfg2 > rfg1
 
             allow_a_begin.set()
-            with pytest.raises(StaleMutationPermitDomainError):
+            with pytest.raises(StaleResetClaimDomainError):
                 await a_task
         finally:
             ss._get_db_connection = orig_get_conn  # type: ignore[method-assign]
@@ -987,7 +987,7 @@ def test_transaction_started_by_a_before_takeover_rejected_at_commit_boundary(
 
         ss._get_db_connection = _revoke_before_commit_conn  # type: ignore[method-assign]
         try:
-            with pytest.raises(StaleMutationPermitDomainError):
+            with pytest.raises(StaleResetClaimDomainError):
                 with bind_chat_reset_claim(chat_b):
                     await ss.delete_session(
                         app_name=CHAT_APP_NAME, user_id="u1", session_id=sess.id

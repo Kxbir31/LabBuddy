@@ -3352,7 +3352,11 @@ def _assert_reset_claim_in_tx(
         if (
             int(row["claim_generation"]) > 0
             or row["worker_id"] is not None
-            or row["ownership_state"] != ResetOwnershipState.UNCLAIMED.value
+            or row["ownership_state"]
+            not in {
+                ResetOwnershipState.UNCLAIMED.value,
+                ResetOwnershipState.COMPLETED.value,
+            }
         ):
             raise StaleResetClaimDomainError(
                 "Reset operation is claimed or pending takeover and requires a matching worker claim."
