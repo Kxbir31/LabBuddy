@@ -39,7 +39,7 @@ from database.schema import (
     CREATE_USER_SESSIONS_TABLE,
     CREATE_USERS_TABLE,
     SCHEMA_VERSION,
-    V6_DDL_STATEMENTS,
+    V7_DDL_STATEMENTS,
 )
 from services.result_schemas import REASON_UNMAPPED_TEST_NAME
 from services.test_catalog import (
@@ -1029,10 +1029,68 @@ def _migrate_v5_to_v6(db_path: Path) -> MigrationReport:
         connection.close()
 
 
+def _migrate_v6_to_v7(db_path: Path) -> MigrationReport:
+    """Additively migrate a v6 DB to v7 (two-phase ownership handoff & completion tokens)."""
+    connection = open_connection(db_path)
+    try:
+        connection.execute("BEGIN IMMEDIATE;")
+        try:
+            cols = _column_names(connection, "user_reset_operations")
+            if "ownership_state" not in cols:
+                connection.execute(
+                    "ALTER TABLE user_reset_operations "
+                    "ADD COLUMN ownership_state TEXT NOT NULL DEFAULT 'UNCLAIMED' "
+                    "CHECK (ownership_state IN ('UNCLAIMED', 'TAKEOVER_PENDING', 'ACTIVE', 'COMPLETED'));"
+                )
+            if "pending_worker_id" not in cols:
+                connection.execute(
+                    "ALTER TABLE user_reset_operations ADD COLUMN pending_worker_id TEXT;"
+                )
+            if "pending_claim_generation" not in cols:
+                connection.execute(
+                    "ALTER TABLE user_reset_operations ADD COLUMN pending_claim_generation INTEGER;"
+                )
+            if "completion_token" not in cols:
+                connection.execute(
+                    "ALTER TABLE user_reset_operations ADD COLUMN completion_token TEXT;"
+                )
+            connection.execute(
+                """
+                UPDATE user_reset_operations
+                SET ownership_state = CASE
+                    WHEN status = 'COMPLETED' THEN 'COMPLETED'
+                    WHEN worker_id IS NOT NULL THEN 'ACTIVE'
+                    ELSE 'UNCLAIMED'
+                END;
+                """
+            )
+
+            fk_violations = connection.execute("PRAGMA foreign_key_check;").fetchall()
+            if fk_violations:
+                raise RuntimeError(
+                    f"Foreign key check failed during v6->v7 migration: {len(fk_violations)} violation(s)."
+                )
+
+            connection.execute("PRAGMA user_version = 7;")
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+
+        wal_mode = enable_wal_mode(connection)
+        return MigrationReport(
+            from_version=6,
+            to_version=7,
+            wal_mode=wal_mode,
+        )
+    finally:
+        connection.close()
+
+
 def ensure_schema_and_migrate(
     db_path: Path, catalog: list[CatalogEntry] | None = None
 ) -> MigrationReport:
-    """Initialize a fresh DB at v6, migrate v1->v2->v3->v4->v5->v6 sequentially, or verify v6."""
+    """Initialize a fresh DB at v7, migrate v1->v2->v3->v4->v5->v6->v7, or verify v7."""
     connection = open_connection(db_path)
     try:
         current_version = int(
@@ -1041,7 +1099,7 @@ def ensure_schema_and_migrate(
         if current_version == 0:
             connection.execute("BEGIN IMMEDIATE;")
             try:
-                for stmt in V6_DDL_STATEMENTS:
+                for stmt in V7_DDL_STATEMENTS:
                     connection.execute(stmt)
                 seeded = seed_parameter_registry_in_tx(connection, catalog=catalog)
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION};")
@@ -1077,48 +1135,61 @@ def ensure_schema_and_migrate(
         _migrate_v2_to_v3(db_path)
         _migrate_v3_to_v4(db_path)
         _migrate_v4_to_v5(db_path)
-        v6_rep = _migrate_v5_to_v6(db_path)
+        _migrate_v5_to_v6(db_path)
+        v7_rep = _migrate_v6_to_v7(db_path)
         return MigrationReport(
             from_version=1,
-            to_version=v6_rep.to_version,
+            to_version=v7_rep.to_version,
             seeded_parameters=v2_rep.seeded_parameters,
             mapped_legacy_ids=v2_rep.mapped_legacy_ids,
             unmapped_legacy_ids=v2_rep.unmapped_legacy_ids,
             preserved_counts=v2_rep.preserved_counts,
-            wal_mode=v6_rep.wal_mode,
+            wal_mode=v7_rep.wal_mode,
         )
 
     if current_version == 2:
         _migrate_v2_to_v3(db_path)
         _migrate_v3_to_v4(db_path)
         _migrate_v4_to_v5(db_path)
-        v6_rep = _migrate_v5_to_v6(db_path)
+        _migrate_v5_to_v6(db_path)
+        v7_rep = _migrate_v6_to_v7(db_path)
         return MigrationReport(
             from_version=2,
-            to_version=v6_rep.to_version,
-            wal_mode=v6_rep.wal_mode,
+            to_version=v7_rep.to_version,
+            wal_mode=v7_rep.wal_mode,
         )
 
     if current_version == 3:
         _migrate_v3_to_v4(db_path)
         _migrate_v4_to_v5(db_path)
-        v6_rep = _migrate_v5_to_v6(db_path)
+        _migrate_v5_to_v6(db_path)
+        v7_rep = _migrate_v6_to_v7(db_path)
         return MigrationReport(
             from_version=3,
-            to_version=v6_rep.to_version,
-            wal_mode=v6_rep.wal_mode,
+            to_version=v7_rep.to_version,
+            wal_mode=v7_rep.wal_mode,
         )
 
     if current_version == 4:
         _migrate_v4_to_v5(db_path)
-        v6_rep = _migrate_v5_to_v6(db_path)
+        _migrate_v5_to_v6(db_path)
+        v7_rep = _migrate_v6_to_v7(db_path)
         return MigrationReport(
             from_version=4,
-            to_version=v6_rep.to_version,
-            wal_mode=v6_rep.wal_mode,
+            to_version=v7_rep.to_version,
+            wal_mode=v7_rep.wal_mode,
         )
 
     if current_version == 5:
-        return _migrate_v5_to_v6(db_path)
+        _migrate_v5_to_v6(db_path)
+        v7_rep = _migrate_v6_to_v7(db_path)
+        return MigrationReport(
+            from_version=5,
+            to_version=v7_rep.to_version,
+            wal_mode=v7_rep.wal_mode,
+        )
+
+    if current_version == 6:
+        return _migrate_v6_to_v7(db_path)
 
     raise RuntimeError(f"Unsupported schema version {current_version}.")

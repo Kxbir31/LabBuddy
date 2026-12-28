@@ -327,6 +327,15 @@ class ResetOperationPhase(StrEnum):
     COMPLETED = "COMPLETED"
 
 
+class ResetOwnershipState(StrEnum):
+    """Durable clinical ownership handoff states for two-phase reset worker takeover."""
+
+    UNCLAIMED = "UNCLAIMED"
+    TAKEOVER_PENDING = "TAKEOVER_PENDING"
+    ACTIVE = "ACTIVE"
+    COMPLETED = "COMPLETED"
+
+
 class ResetOperationRecord(BaseModel):
     """Durable journal record tracking a single user-data reset operation."""
 
@@ -340,6 +349,10 @@ class ResetOperationRecord(BaseModel):
     worker_id: str | None = None
     lease_expires_at: datetime.datetime | None = None
     claim_generation: int = 0
+    ownership_state: ResetOwnershipState = ResetOwnershipState.UNCLAIMED
+    pending_worker_id: str | None = None
+    pending_claim_generation: int | None = None
+    completion_token: str | None = None
     created_at: datetime.datetime
     updated_at: datetime.datetime
     completed_at: datetime.datetime | None = None
@@ -383,7 +396,18 @@ class ResetChatFenceClaim(BaseModel):
     worker_id: str
     claim_generation: int
     chat_generation: int
-    lease_expires_at: str
+    reset_fence_generation: int = 0
+    lease_expires_at: str = ""
+
+
+class ResetCompletionAuthorization(BaseModel):
+    """Single-use completion authorization issued only after clinical deletion & COMPLETED commit."""
+
+    operation_id: str
+    user_id: str
+    worker_id: str
+    claim_generation: int
+    completion_token: str
 
 
 class StoredSession(BaseModel):
