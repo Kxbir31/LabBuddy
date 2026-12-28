@@ -294,7 +294,7 @@ def test_two_phase_handoff_revocation_and_clock_rollback_immunity(
 
         # (2) A cannot transition, close/reopen clinical gate, renew, or delete clinical data.
         with pytest.raises(StaleResetClaimDomainError):
-            repo.transition_reset_operation(
+            journal.transition_operation(
                 "u1",
                 op.operation_id,
                 ResetOperationStatus.CHAT_DELETE_PENDING,
@@ -397,7 +397,7 @@ def test_two_phase_handoff_revocation_and_clock_rollback_immunity(
             lease_seconds=30.0,
             clock=clock,
         )
-        res = await orch_b.resume_operation(user_id="u1", operation_id=op.operation_id)
+        res = await orch_b.retry_operation(user_id="u1", operation_id=op.operation_id)
         assert res.reset_completed is True
         assert res.status == "COMPLETED"
         assert repo.list_reports("u1") == []
@@ -479,7 +479,7 @@ def test_crash_and_restart_recovery_after_every_handoff_stage(
                         "after_clinical_delete",
                         "after_completion",
                     }:
-                        repo1.transition_reset_operation(
+                        journal1.transition_operation(
                             "u1",
                             op.operation_id,
                             ResetOperationStatus.CHAT_DELETE_PENDING,
@@ -490,7 +490,7 @@ def test_crash_and_restart_recovery_after_every_handoff_stage(
                                 app_name=CHAT_APP_NAME, user_id="u1", session_id=sess_id
                             )
                         fence1.delete_user_state("u1", claim=chat_c1)
-                        repo1.transition_reset_operation(
+                        journal1.transition_operation(
                             "u1",
                             op.operation_id,
                             ResetOperationStatus.CLINICAL_DELETE_PENDING,
@@ -538,9 +538,9 @@ def test_crash_and_restart_recovery_after_every_handoff_stage(
 
         # Normal clinical & chat writes must work again once reset completed.
         assert not repo2.is_mutation_gate_closed("u1")
-        with repo2.connection() as conn:
+        with open_connection(clin_db) as conn:
             row = conn.execute(
-                "SELECT COUNT(*) AS cnt FROM users WHERE user_id = ?", ("u1",)
+                "SELECT COUNT(*) AS cnt FROM users WHERE id = ?", ("u1",)
             ).fetchone()
             assert int(row["cnt"]) == 1
         await ss2.close()
@@ -725,7 +725,7 @@ def test_stale_heartbeat_stale_gate_reopen_and_completed_operation_cannot_reopen
             lease_seconds=30.0,
             clock=clock,
         )
-        res = await orch_b.resume_operation(user_id="u1", operation_id=op.operation_id)
+        res = await orch_b.retry_operation(user_id="u1", operation_id=op.operation_id)
         assert res.reset_completed is True
 
         # Requirement 10: Roll clock back; A's stale heartbeat, release, and gate-reopen fail.
