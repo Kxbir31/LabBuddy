@@ -553,7 +553,7 @@ def test_crash_and_restart_recovery_after_every_handoff_stage(
         permit = repo2.acquire_mutation_permit(
             "u1", "post_reset_check", worker_id="recovery-check", ttl_seconds=10.0
         )
-        repo2.release_mutation_permit(permit.permit_id)
+        repo2.release_mutation_permit(permit)
         with open_connection(clin_db) as conn:
             row = conn.execute(
                 "SELECT COUNT(*) AS cnt FROM users WHERE id = ?", ("u1",)
