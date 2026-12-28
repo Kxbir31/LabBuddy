@@ -550,7 +550,9 @@ def test_crash_and_restart_recovery_after_every_handoff_stage(
             assert op.operation_id in recovered
 
         # Normal clinical & chat writes must work again once reset completed.
-        permit = repo2.acquire_mutation_permit("u1", "post_reset_check", ttl_seconds=10.0)
+        permit = repo2.acquire_mutation_permit(
+            "u1", "post_reset_check", worker_id="recovery-check", ttl_seconds=10.0
+        )
         repo2.release_mutation_permit(permit.permit_id)
         with open_connection(clin_db) as conn:
             row = conn.execute(
