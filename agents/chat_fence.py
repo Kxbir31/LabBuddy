@@ -1,14 +1,20 @@
-"""Chat-database-native fencing gates, writer permits, and reset claims for ADK SQLite."""
+"""Chat-database-native fencing gates, writer permits, and generation-fenced reset handoff."""
 
 from __future__ import annotations
 
+import datetime
 import sqlite3
 import threading
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from database.models import ChatWritePermit, ResetChatFenceClaim
+from database.models import (
+    ChatWritePermit,
+    ResetChatFenceClaim,
+    ResetCompletionAuthorization,
+)
 from services.errors import (
     MutationBlockedByResetDomainError,
     StaleMutationPermitDomainError,
@@ -20,9 +26,13 @@ CREATE TABLE IF NOT EXISTS chat_user_gates (
     user_id TEXT PRIMARY KEY,
     admission_closed INTEGER NOT NULL DEFAULT 0 CHECK (admission_closed IN (0, 1)),
     generation INTEGER NOT NULL DEFAULT 1 CHECK (generation >= 1),
+    reset_fence_generation INTEGER NOT NULL DEFAULT 0 CHECK (reset_fence_generation >= 0),
+    active_reset_state TEXT NOT NULL DEFAULT 'NONE'
+        CHECK (active_reset_state IN ('NONE', 'REVOKED', 'ACTIVE')),
     active_operation_id TEXT,
     active_reset_claim_generation INTEGER,
     active_reset_worker_id TEXT,
+    pending_reset_worker_id TEXT,
     active_reset_lease_expires_at TEXT,
     closed_at TEXT,
     updated_at TEXT NOT NULL
@@ -55,11 +65,33 @@ CHAT_FENCE_DDL_STATEMENTS = (
     CREATE_CHAT_WRITE_PERMITS_INDEX,
 )
 
+_GATE_MIGRATION_COLUMNS = (
+    (
+        "reset_fence_generation",
+        "ALTER TABLE chat_user_gates ADD COLUMN reset_fence_generation INTEGER NOT NULL DEFAULT 0;",
+    ),
+    (
+        "active_reset_state",
+        "ALTER TABLE chat_user_gates ADD COLUMN active_reset_state TEXT NOT NULL DEFAULT 'NONE';",
+    ),
+    (
+        "pending_reset_worker_id",
+        "ALTER TABLE chat_user_gates ADD COLUMN pending_reset_worker_id TEXT;",
+    ),
+    (
+        "active_reset_lease_expires_at",
+        "ALTER TABLE chat_user_gates ADD COLUMN active_reset_lease_expires_at TEXT;",
+    ),
+)
+
 _DB_NOW_ISO_SQL = "strftime('%Y-%m-%dT%H:%M:%f+00:00', unixepoch('now', 'subsec'), 'unixepoch', 'subsec')"
 _DB_OFFSET_ISO_SQL = "strftime('%Y-%m-%dT%H:%M:%f+00:00', unixepoch('now', 'subsec') + ?, 'unixepoch', 'subsec')"
-_DB_EXPIRY_VALID_EXPR = (
-    "unixepoch({col}, 'subsec') > unixepoch('now', 'subsec')"
-)
+_DB_EXPIRY_VALID_EXPR = "unixepoch({col}, 'subsec') > unixepoch('now', 'subsec')"
+
+
+def _format_utc_iso_ms(dt: datetime.datetime) -> str:
+    utc_dt = dt.astimezone(datetime.timezone.utc)
+    return f"{utc_dt:%Y-%m-%dT%H:%M:%S}.{utc_dt.microsecond // 1000:03d}+00:00"
 
 
 def ensure_chat_fence_schema_sync(connection: sqlite3.Connection) -> None:
@@ -70,10 +102,9 @@ def ensure_chat_fence_schema_sync(connection: sqlite3.Connection) -> None:
         r[1]
         for r in connection.execute("PRAGMA table_info(chat_user_gates);").fetchall()
     }
-    if "active_reset_lease_expires_at" not in cols:
-        connection.execute(
-            "ALTER TABLE chat_user_gates ADD COLUMN active_reset_lease_expires_at TEXT;"
-        )
+    for col_name, alter_sql in _GATE_MIGRATION_COLUMNS:
+        if col_name not in cols:
+            connection.execute(alter_sql)
 
 
 async def ensure_chat_fence_schema_async(db: Any) -> None:
@@ -82,10 +113,9 @@ async def ensure_chat_fence_schema_async(db: Any) -> None:
         await db.execute(statement)
     async with db.execute("PRAGMA table_info(chat_user_gates);") as cursor:
         cols = {row[1] for row in await cursor.fetchall()}
-    if "active_reset_lease_expires_at" not in cols:
-        await db.execute(
-            "ALTER TABLE chat_user_gates ADD COLUMN active_reset_lease_expires_at TEXT;"
-        )
+    for col_name, alter_sql in _GATE_MIGRATION_COLUMNS:
+        if col_name not in cols:
+            await db.execute(alter_sql)
 
 
 async def assert_chat_writer_fence_in_tx(
@@ -151,7 +181,7 @@ async def assert_chat_reset_fence_in_tx(
     user_id: str,
     claim: ResetChatFenceClaim | None,
 ) -> None:
-    """Verify inside an active BEGIN IMMEDIATE transaction that reset claim ownership & lease hold."""
+    """Verify inside BEGIN IMMEDIATE by generation and ownership state (never wall-clock)."""
     if claim is None:
         raise StaleResetClaimDomainError(
             "Reset fence claim is required for destructive chat operations."
@@ -162,15 +192,9 @@ async def assert_chat_reset_fence_in_tx(
         )
 
     async with db.execute(
-        f"""
-        SELECT admission_closed, generation, active_operation_id,
-               active_reset_claim_generation, active_reset_worker_id,
-               active_reset_lease_expires_at,
-               CASE
-                 WHEN active_reset_lease_expires_at IS NOT NULL
-                  AND {_DB_EXPIRY_VALID_EXPR.format(col='active_reset_lease_expires_at')}
-                 THEN 1 ELSE 0
-               END AS lease_valid
+        """
+        SELECT admission_closed, generation, reset_fence_generation, active_reset_state,
+               active_operation_id, active_reset_claim_generation, active_reset_worker_id
         FROM chat_user_gates
         WHERE user_id = ?;
         """,
@@ -182,32 +206,44 @@ async def assert_chat_reset_fence_in_tx(
         raise StaleResetClaimDomainError(
             "Chat reset gate is not initialized for target user."
         )
-    if int(gate_row["admission_closed"]) != 1:
-        raise StaleResetClaimDomainError(
-            "Chat reset gate is not closed for reset deletion."
-        )
     if (
-        gate_row["active_operation_id"] != claim.operation_id
+        int(gate_row["admission_closed"]) != 1
+        or gate_row["active_reset_state"] != "ACTIVE"
+        or gate_row["active_operation_id"] != claim.operation_id
         or gate_row["active_reset_claim_generation"] is None
         or int(gate_row["active_reset_claim_generation"]) != claim.claim_generation
         or gate_row["active_reset_worker_id"] != claim.worker_id
         or int(gate_row["generation"]) != claim.chat_generation
-        or not gate_row["active_reset_lease_expires_at"]
-        or gate_row["active_reset_lease_expires_at"] != claim.lease_expires_at
-        or int(gate_row["lease_valid"]) != 1
+        or int(gate_row["reset_fence_generation"]) != claim.reset_fence_generation
     ):
         raise StaleResetClaimDomainError(
-            "Reset worker chat fence claim was superseded, unpropagated, or expired."
+            "Reset worker chat fence claim was revoked, superseded, or not yet activated."
         )
 
 
 class ChatFenceStore:
-    """Thread-safe SQLite store managing chat DB gates, permits, and mirrored reset leases."""
+    """Thread-safe SQLite store managing chat DB gates, permits, and generation-fenced handoffs."""
 
-    def __init__(self, db_path: Path | str) -> None:
+    def __init__(
+        self,
+        db_path: Path | str,
+        *,
+        clock: Callable[[], datetime.datetime] | None = None,
+        clinical_verifier: Callable[[ResetCompletionAuthorization], bool] | None = None,
+    ) -> None:
         self.db_path = Path(db_path)
+        self._clock = clock or (lambda: datetime.datetime.now(datetime.timezone.utc))
+        self._clinical_verifier = clinical_verifier
         self._schema_lock = threading.Lock()
         self._schema_ready = False
+
+    def set_clinical_verifier(
+        self, verifier: Callable[[ResetCompletionAuthorization], bool] | None
+    ) -> None:
+        self._clinical_verifier = verifier
+
+    def _now_iso(self) -> str:
+        return _format_utc_iso_ms(self._clock())
 
     def _open_conn(self) -> sqlite3.Connection:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -237,19 +273,6 @@ class ChatFenceStore:
             finally:
                 conn.close()
 
-    def _recheck_lease_before_commit(
-        self, conn: sqlite3.Connection, lease_expires_at: str
-    ) -> None:
-        """Revalidate mirrored lease expiry against SQLite DB current time before commit."""
-        row = conn.execute(
-            f"SELECT CASE WHEN {_DB_EXPIRY_VALID_EXPR.format(col='?')} THEN 1 ELSE 0 END AS ok;",
-            (lease_expires_at,),
-        ).fetchone()
-        if row is None or int(row["ok"]) != 1:
-            raise StaleResetClaimDomainError(
-                "Reset chat lease expired before commit boundary."
-            )
-
     def acquire_write_permit(
         self,
         user_id: str,
@@ -271,10 +294,11 @@ class ChatFenceStore:
                 conn.execute(
                     """
                     INSERT OR IGNORE INTO chat_user_gates (
-                        user_id, admission_closed, generation, active_operation_id,
-                        active_reset_claim_generation, active_reset_worker_id,
+                        user_id, admission_closed, generation, reset_fence_generation,
+                        active_reset_state, active_operation_id, active_reset_claim_generation,
+                        active_reset_worker_id, pending_reset_worker_id,
                         active_reset_lease_expires_at, closed_at, updated_at
-                    ) VALUES (?, 0, 1, NULL, NULL, NULL, NULL, NULL, ?);
+                    ) VALUES (?, 0, 1, 0, 'NONE', NULL, NULL, NULL, NULL, NULL, NULL, ?);
                     """,
                     (user_id, now_iso),
                 )
@@ -439,58 +463,46 @@ class ChatFenceStore:
         finally:
             conn.close()
 
-    def close_gate_for_reset(
+    def revoke_chat_reset_ownership(
         self,
         user_id: str,
         *,
         operation_id: str,
-        claim_generation: int,
-        worker_id: str,
-        lease_expires_at: str,
-    ) -> ResetChatFenceClaim:
-        """Close chat admission and propagate monotonic clinical claim generation + expiry."""
+        reserved_generation: int,
+        pending_worker_id: str,
+    ) -> tuple[int, int]:
+        """Stage B: Irreversibly revoke any prior chat reset owner without activating the new one."""
+        if reserved_generation < 1 or not pending_worker_id:
+            raise StaleResetClaimDomainError(
+                "Valid reserved generation and pending worker ID are required for chat revocation."
+            )
         self._ensure_schema()
         conn = self._open_conn()
         try:
             conn.execute("BEGIN IMMEDIATE;")
             try:
-                if not lease_expires_at:
-                    raise StaleResetClaimDomainError(
-                        "Cannot propagate empty reset lease expiry to chat database."
-                    )
-                self._recheck_lease_before_commit(conn, lease_expires_at)
-
-                now_iso = conn.execute(f"SELECT {_DB_NOW_ISO_SQL};").fetchone()[0]
+                now_iso = self._now_iso()
                 conn.execute(
                     """
                     INSERT OR IGNORE INTO chat_user_gates (
-                        user_id, admission_closed, generation, active_operation_id,
-                        active_reset_claim_generation, active_reset_worker_id,
+                        user_id, admission_closed, generation, reset_fence_generation,
+                        active_reset_state, active_operation_id, active_reset_claim_generation,
+                        active_reset_worker_id, pending_reset_worker_id,
                         active_reset_lease_expires_at, closed_at, updated_at
-                    ) VALUES (?, 0, 1, NULL, NULL, NULL, NULL, NULL, ?);
+                    ) VALUES (?, 0, 1, 0, 'NONE', NULL, NULL, NULL, NULL, NULL, NULL, ?);
                     """,
                     (user_id, now_iso),
                 )
                 row = conn.execute(
-                    f"""
-                    SELECT admission_closed, generation, active_operation_id,
-                           active_reset_claim_generation, active_reset_worker_id,
-                           active_reset_lease_expires_at,
-                           CASE
-                             WHEN active_reset_lease_expires_at IS NOT NULL
-                              AND {_DB_EXPIRY_VALID_EXPR.format(col='active_reset_lease_expires_at')}
-                             THEN 1 ELSE 0
-                           END AS existing_lease_valid
-                    FROM chat_user_gates
-                    WHERE user_id = ?;
-                    """,
+                    "SELECT * FROM chat_user_gates WHERE user_id = ?;",
                     (user_id,),
                 ).fetchone()
                 assert row is not None
 
                 existing_op = row["active_operation_id"]
                 existing_claim_gen = row["active_reset_claim_generation"]
-                existing_worker = row["active_reset_worker_id"]
+                existing_state = row["active_reset_state"]
+                existing_pending = row["pending_reset_worker_id"]
                 if (
                     int(row["admission_closed"]) == 1
                     and existing_op is not None
@@ -502,18 +514,21 @@ class ChatFenceStore:
 
                 if existing_op == operation_id and existing_claim_gen is not None:
                     existing_gen_int = int(existing_claim_gen)
-                    if claim_generation < existing_gen_int:
+                    if reserved_generation < existing_gen_int:
                         raise StaleResetClaimDomainError(
-                            "Reset worker claim generation is older than active chat fence generation."
+                            "Pending takeover generation is older than chat fence claim generation."
                         )
-                    if claim_generation == existing_gen_int:
-                        if existing_worker != worker_id:
+                    if reserved_generation == existing_gen_int:
+                        if existing_state == "ACTIVE":
                             raise StaleResetClaimDomainError(
-                                "Chat reset fence is already owned by another worker at this generation."
+                                "Generation is already past revocation stage."
                             )
-                        if int(row["existing_lease_valid"]) != 1:
+                        if (
+                            existing_state == "REVOKED"
+                            and existing_pending != pending_worker_id
+                        ):
                             raise StaleResetClaimDomainError(
-                                "Cannot extend an expired chat reset claim without a newer generation."
+                                "Chat revocation at this generation belongs to another worker."
                             )
 
                 conn.execute(
@@ -521,30 +536,93 @@ class ChatFenceStore:
                     UPDATE chat_user_gates
                     SET admission_closed = 1,
                         generation = CASE WHEN admission_closed = 0 THEN generation + 1 ELSE generation END,
+                        reset_fence_generation = reset_fence_generation + 1,
+                        active_reset_state = 'REVOKED',
                         active_operation_id = ?,
                         active_reset_claim_generation = ?,
-                        active_reset_worker_id = ?,
-                        active_reset_lease_expires_at = ?,
+                        active_reset_worker_id = NULL,
+                        pending_reset_worker_id = ?,
+                        active_reset_lease_expires_at = NULL,
                         closed_at = COALESCE(closed_at, ?),
                         updated_at = ?
                     WHERE user_id = ?;
                     """,
                     (
                         operation_id,
-                        claim_generation,
-                        worker_id,
-                        lease_expires_at,
+                        reserved_generation,
+                        pending_worker_id,
                         now_iso,
                         now_iso,
                         user_id,
                     ),
                 )
                 updated = conn.execute(
-                    "SELECT generation FROM chat_user_gates WHERE user_id = ?;",
+                    "SELECT generation, reset_fence_generation FROM chat_user_gates WHERE user_id = ?;",
                     (user_id,),
                 ).fetchone()
                 assert updated is not None
-                self._recheck_lease_before_commit(conn, lease_expires_at)
+                conn.commit()
+                return int(updated["generation"]), int(updated["reset_fence_generation"])
+            except Exception:
+                conn.rollback()
+                raise
+        finally:
+            conn.close()
+
+    def activate_chat_reset_ownership(
+        self,
+        user_id: str,
+        *,
+        operation_id: str,
+        claim_generation: int,
+        worker_id: str,
+        expected_reset_fence_generation: int,
+        lease_expires_at: str = "",
+    ) -> ResetChatFenceClaim:
+        """Stage D: Grant reset-side chat permissions only after Stage B revocation and Stage C activation."""
+        self._ensure_schema()
+        conn = self._open_conn()
+        try:
+            conn.execute("BEGIN IMMEDIATE;")
+            try:
+                now_iso = self._now_iso()
+                cursor = conn.execute(
+                    """
+                    UPDATE chat_user_gates
+                    SET active_reset_state = 'ACTIVE',
+                        active_reset_worker_id = ?,
+                        pending_reset_worker_id = NULL,
+                        reset_fence_generation = reset_fence_generation + 1,
+                        active_reset_lease_expires_at = ?,
+                        updated_at = ?
+                    WHERE user_id = ?
+                      AND admission_closed = 1
+                      AND active_operation_id = ?
+                      AND active_reset_state = 'REVOKED'
+                      AND pending_reset_worker_id = ?
+                      AND active_reset_claim_generation = ?
+                      AND reset_fence_generation = ?;
+                    """,
+                    (
+                        worker_id,
+                        lease_expires_at or None,
+                        now_iso,
+                        user_id,
+                        operation_id,
+                        worker_id,
+                        claim_generation,
+                        expected_reset_fence_generation,
+                    ),
+                )
+                if cursor.rowcount != 1:
+                    raise StaleResetClaimDomainError(
+                        "Cannot activate chat reset ownership: revocation was superseded or incomplete."
+                    )
+                updated = conn.execute(
+                    "SELECT generation, reset_fence_generation FROM chat_user_gates WHERE user_id = ?;",
+                    (user_id,),
+                ).fetchone()
+                assert updated is not None
                 conn.commit()
                 return ResetChatFenceClaim(
                     operation_id=operation_id,
@@ -552,6 +630,7 @@ class ChatFenceStore:
                     worker_id=worker_id,
                     claim_generation=claim_generation,
                     chat_generation=int(updated["generation"]),
+                    reset_fence_generation=int(updated["reset_fence_generation"]),
                     lease_expires_at=lease_expires_at,
                 )
             except Exception:
@@ -562,96 +641,72 @@ class ChatFenceStore:
 
     def reopen_gate_after_reset(
         self,
-        user_id: str,
+        completion_auth: ResetCompletionAuthorization,
         *,
-        operation_id: str,
-        claim_generation: int,
-        worker_id: str,
-        lease_expires_at: str | None = None,
         chat_generation: int | None = None,
+        reset_fence_generation: int | None = None,
+        clinical_verifier: Callable[[ResetCompletionAuthorization], bool] | None = None,
     ) -> None:
-        """Reopen chat admission strictly for the active, unexpired reset claim owner."""
+        """Reopen chat admission strictly with a verified clinical completion authorization."""
+        if not completion_auth.completion_token or completion_auth.claim_generation < 1:
+            raise StaleResetClaimDomainError(
+                "Valid completion authorization is required to reopen the chat gate."
+            )
+        verifier = clinical_verifier or self._clinical_verifier
+        if verifier is None or not verifier(completion_auth):
+            raise StaleResetClaimDomainError(
+                "Completion authorization is missing or rejected by clinical database."
+            )
+
         self._ensure_schema()
         conn = self._open_conn()
         try:
             conn.execute("BEGIN IMMEDIATE;")
             try:
-                row = conn.execute(
-                    f"""
-                    SELECT admission_closed, generation, active_operation_id,
-                           active_reset_claim_generation, active_reset_worker_id,
-                           active_reset_lease_expires_at,
-                           CASE
-                             WHEN active_reset_lease_expires_at IS NOT NULL
-                              AND {_DB_EXPIRY_VALID_EXPR.format(col='active_reset_lease_expires_at')}
-                             THEN 1 ELSE 0
-                           END AS lease_valid
-                    FROM chat_user_gates
-                    WHERE user_id = ?;
-                    """,
-                    (user_id,),
-                ).fetchone()
-                if (
-                    row is None
-                    or int(row["admission_closed"]) != 1
-                    or row["active_operation_id"] != operation_id
-                    or row["active_reset_claim_generation"] is None
-                    or int(row["active_reset_claim_generation"]) != claim_generation
-                    or row["active_reset_worker_id"] != worker_id
-                    or not row["active_reset_lease_expires_at"]
-                    or int(row["lease_valid"]) != 1
-                    or (
-                        lease_expires_at is not None
-                        and row["active_reset_lease_expires_at"] != lease_expires_at
-                    )
-                    or (
-                        chat_generation is not None
-                        and int(row["generation"]) != chat_generation
-                    )
-                ):
-                    raise StaleResetClaimDomainError(
-                        "Cannot reopen chat gate: reset claim is stale, unpropagated, or expired."
-                    )
-
-                mirrored_expiry = str(row["active_reset_lease_expires_at"])
-                now_iso = conn.execute(f"SELECT {_DB_NOW_ISO_SQL};").fetchone()[0]
+                now_iso = self._now_iso()
                 cursor = conn.execute(
-                    f"""
+                    """
                     UPDATE chat_user_gates
                     SET admission_closed = 0,
                         generation = generation + 1,
+                        reset_fence_generation = reset_fence_generation + 1,
+                        active_reset_state = 'NONE',
                         active_operation_id = NULL,
                         active_reset_claim_generation = NULL,
                         active_reset_worker_id = NULL,
+                        pending_reset_worker_id = NULL,
                         active_reset_lease_expires_at = NULL,
                         closed_at = NULL,
                         updated_at = ?
                     WHERE user_id = ?
                       AND admission_closed = 1
+                      AND active_reset_state = 'ACTIVE'
                       AND active_operation_id = ?
                       AND active_reset_claim_generation = ?
                       AND active_reset_worker_id = ?
-                      AND active_reset_lease_expires_at = ?
-                      AND {_DB_EXPIRY_VALID_EXPR.format(col='active_reset_lease_expires_at')};
+                      AND (? IS NULL OR generation = ?)
+                      AND (? IS NULL OR reset_fence_generation = ?);
                     """,
                     (
                         now_iso,
-                        user_id,
-                        operation_id,
-                        claim_generation,
-                        worker_id,
-                        mirrored_expiry,
+                        completion_auth.user_id,
+                        completion_auth.operation_id,
+                        completion_auth.claim_generation,
+                        completion_auth.worker_id,
+                        chat_generation,
+                        chat_generation,
+                        reset_fence_generation,
+                        reset_fence_generation,
                     ),
                 )
                 if cursor.rowcount != 1:
                     raise StaleResetClaimDomainError(
-                        "Cannot reopen chat gate: reset worker claim lost ownership or expired."
+                        "Cannot reopen chat gate: reset ownership is no longer active or already completed."
                     )
                 conn.execute(
                     "DELETE FROM chat_write_permits WHERE user_id = ? AND state != 'ACTIVE';",
-                    (user_id,),
+                    (completion_auth.user_id,),
                 )
-                self._recheck_lease_before_commit(conn, mirrored_expiry)
                 conn.commit()
             except Exception:
                 conn.rollback()
@@ -674,22 +729,35 @@ class ChatFenceStore:
         finally:
             conn.close()
 
-    def reconcile_completed_gate(self, user_id: str, *, operation_id: str) -> bool:
+    def reconcile_completed_gate(
+        self,
+        completion_auth: ResetCompletionAuthorization,
+        *,
+        clinical_verifier: Callable[[ResetCompletionAuthorization], bool] | None = None,
+    ) -> bool:
         """Self-heal a closed chat gate whose operation already committed COMPLETED in clinical DB."""
+        verifier = clinical_verifier or self._clinical_verifier
+        if verifier is None or not verifier(completion_auth):
+            raise StaleResetClaimDomainError(
+                "Cannot reconcile chat gate without verified clinical completion authorization."
+            )
         self._ensure_schema()
         conn = self._open_conn()
         try:
             conn.execute("BEGIN IMMEDIATE;")
             try:
-                now_iso = conn.execute(f"SELECT {_DB_NOW_ISO_SQL};").fetchone()[0]
+                now_iso = self._now_iso()
                 cursor = conn.execute(
                     """
                     UPDATE chat_user_gates
                     SET admission_closed = 0,
                         generation = generation + 1,
+                        reset_fence_generation = reset_fence_generation + 1,
+                        active_reset_state = 'NONE',
                         active_operation_id = NULL,
                         active_reset_claim_generation = NULL,
                         active_reset_worker_id = NULL,
+                        pending_reset_worker_id = NULL,
                         active_reset_lease_expires_at = NULL,
                         closed_at = NULL,
                         updated_at = ?
@@ -697,11 +765,11 @@ class ChatFenceStore:
                       AND admission_closed = 1
                       AND active_operation_id = ?;
                     """,
-                    (now_iso, user_id, operation_id),
+                    (now_iso, completion_auth.user_id, completion_auth.operation_id),
                 )
                 conn.execute(
                     "DELETE FROM chat_write_permits WHERE user_id = ? AND state != 'ACTIVE';",
-                    (user_id,),
+                    (completion_auth.user_id,),
                 )
                 conn.commit()
                 return cursor.rowcount == 1

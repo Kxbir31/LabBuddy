@@ -35,7 +35,11 @@ from agents.chat_fence import (
     assert_chat_writer_fence_in_tx,
     ensure_chat_fence_schema_async,
 )
-from database.models import ChatWritePermit, ResetChatFenceClaim
+from database.models import (
+    ChatWritePermit,
+    ResetChatFenceClaim,
+    ResetCompletionAuthorization,
+)
 from services.errors import (
     StaleMutationPermitDomainError,
     StaleResetClaimDomainError,
@@ -681,12 +685,17 @@ class _FencedConnectionProxy:
 class FencedSqliteSessionService(SqliteSessionService):
     """Google ADK SqliteSessionService enforcing chat-DB fence checks inside BEGIN IMMEDIATE."""
 
-    def __init__(self, db_path: str) -> None:
+    def __init__(
+        self,
+        db_path: str,
+        *,
+        clinical_verifier: Callable[[ResetCompletionAuthorization], bool] | None = None,
+    ) -> None:
         super().__init__(db_path=db_path)
         self._fence_schema_ready = False
         self._fence_schema_lock = asyncio.Lock()
         self.fence_store: ChatFenceStore | None = (
-            ChatFenceStore(Path(self._db_path))
+            ChatFenceStore(Path(self._db_path), clinical_verifier=clinical_verifier)
             if self._db_path not in ("", ":memory:")
             else None
         )

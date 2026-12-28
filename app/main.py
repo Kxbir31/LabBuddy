@@ -47,7 +47,10 @@ def create_app(app_settings: AppSettings | None = None) -> FastAPI:
     repository = ReportRepository(Path(settings.database_path))
     chat_session_db = Path(settings.database_path).with_name("labbuddy_chat_sessions.db")
     chat_session_db.parent.mkdir(parents=True, exist_ok=True)
-    chat_session_service = FencedSqliteSessionService(db_path=str(chat_session_db))
+    chat_session_service = FencedSqliteSessionService(
+        db_path=str(chat_session_db),
+        clinical_verifier=repository.verify_completion_authorization,
+    )
     reset_orchestrator = ResetOrchestrator(
         repository=repository,
         session_service=chat_session_service,
