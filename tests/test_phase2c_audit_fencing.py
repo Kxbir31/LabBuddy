@@ -202,16 +202,31 @@ def test_adk_pause_after_permit_check_rejected_by_chat_db_tx_fence(
             "u1", "blocked_turn", worker_id="chat-w2", ttl_seconds=10.0
         )
         op_closed, _ = ResetJournalService(repo).create_or_get_operation("u1", "mid-close")
-        claimed_rec, claimed = repo.claim_reset_operation(
+        res_rec, reserved = repo.reserve_reset_takeover(
             "u1", op_closed.operation_id, worker_id="r1", lease_seconds=5.0
         )
-        assert claimed is True
-        ss.fence_store.close_gate_for_reset(
+        assert reserved is True
+        _cg, revoked_rfg = ss.fence_store.revoke_chat_reset_ownership(
             "u1",
             operation_id=op_closed.operation_id,
-            claim_generation=claimed_rec.claim_generation,
+            reserved_generation=res_rec.claim_generation,
+            pending_worker_id="r1",
+        )
+        act_rec = repo.activate_reset_takeover(
+            "u1",
+            op_closed.operation_id,
             worker_id="r1",
-            lease_expires_at=ResetOrchestrator._format_utc_ms(claimed_rec.lease_expires_at),  # type: ignore[arg-type]
+            claim_generation=res_rec.claim_generation,
+            lease_seconds=5.0,
+        )
+        op_closed_claim = ResetOrchestrator._make_claim(act_rec)
+        chat_closed_claim = ss.fence_store.activate_chat_reset_ownership(
+            "u1",
+            operation_id=op_closed.operation_id,
+            claim_generation=op_closed_claim.claim_generation,
+            worker_id="r1",
+            expected_reset_fence_generation=revoked_rfg,
+            lease_expires_at=op_closed_claim.lease_expires_at,
         )
         with pytest.raises((MutationBlockedByResetDomainError, StaleMutationPermitDomainError)):
             with bind_chat_writer_permit(closed_permit):
@@ -223,10 +238,7 @@ def test_adk_pause_after_permit_check_rejected_by_chat_db_tx_fence(
                     ),
                 )
         ss.fence_store.release_write_permit(closed_permit)
-        # Also test full LongitudinalChatService.send_message flow pausing right after
-        # PermitGuardedSessionService clinical permit check passed, before ADK append_event:
-        # Step 1: start a session, Step 2: send_message pauses inside ss.append_event BEFORE BEGIN IMMEDIATE,
-        # Steps 3-5: reset drains/expires & clears chat DB, Step 6: resumed send_message fails in chat TX!
+        # Complete op_closed cleanly so u1 starts open for the full send_message barrier test.
         svc = LongitudinalChatService(
             repository=repo,
             session_service=ss,
@@ -239,13 +251,6 @@ def test_adk_pause_after_permit_check_rejected_by_chat_db_tx_fence(
                 instruction="Test",
                 tools=tools,
             ),
-        )
-        # Complete op_closed cleanly so u1 starts open for the full send_message barrier test.
-        op_closed_claim = ResetWorkerClaim(
-            operation_id=op_closed.operation_id,
-            user_id="u1",
-            worker_id="r1",
-            claim_generation=claimed_rec.claim_generation,
         )
         repo.transition_reset_operation(
             "u1",
@@ -261,16 +266,17 @@ def test_adk_pause_after_permit_check_rejected_by_chat_db_tx_fence(
             transition_validator=lambda _c, _t: ResetOperationPhase.CLINICAL_DELETE,
             claim=op_closed_claim,
         )
-        repo.delete_all_user_data(
+        comp_auth = repo.delete_all_user_data(
             "u1",
             operation_id=op_closed.operation_id,
             claim=op_closed_claim,
         )
+        assert comp_auth is not None
         ss.fence_store.reopen_gate_after_reset(
-            "u1",
-            operation_id=op_closed.operation_id,
-            claim_generation=claimed_rec.claim_generation,
-            worker_id="r1",
+            comp_auth,
+            chat_generation=chat_closed_claim.chat_generation,
+            reset_fence_generation=chat_closed_claim.reset_fence_generation,
+            clinical_verifier=repo.verify_completion_authorization,
         )
 
         created = await svc.create_session("u1")
@@ -411,51 +417,59 @@ def test_reset_worker_claim_fencing_blocks_expired_worker_everywhere(
             sess = await ss.create_session(app_name=CHAT_APP_NAME, user_id="u1")
         ss.fence_store.release_write_permit(cp)
 
-        # Worker 1 claims (claim_generation=1) with a very short lease, closes gates, and propagates chat claim.
-        rec1, ok1 = repo.claim_reset_operation(
+        # Worker 1 runs 4-stage handoff (claim_generation=1) with a short lease.
+        r1_res, ok1 = repo.reserve_reset_takeover(
             "u1", op.operation_id, worker_id="w1", lease_seconds=0.05
         )
-        assert ok1 is True
-        assert rec1.claim_generation == 1
+        assert ok1 is True and r1_res.claim_generation == 1
+        _cg1, rfg1 = ss.fence_store.revoke_chat_reset_ownership(
+            "u1", operation_id=op.operation_id, reserved_generation=1, pending_worker_id="w1"
+        )
+        rec1 = repo.activate_reset_takeover(
+            "u1", op.operation_id, worker_id="w1", claim_generation=1, lease_seconds=0.05
+        )
         claim_w1 = ResetOrchestrator._make_claim(rec1)
-        repo.close_mutation_gate("u1", op.operation_id, claim=claim_w1)
-        chat_claim_w1 = ss.fence_store.close_gate_for_reset(
+        chat_claim_w1 = ss.fence_store.activate_chat_reset_ownership(
             "u1",
             operation_id=op.operation_id,
             claim_generation=1,
             worker_id="w1",
+            expected_reset_fence_generation=rfg1,
             lease_expires_at=claim_w1.lease_expires_at,
         )
+        repo.close_mutation_gate("u1", op.operation_id, claim=claim_w1)
         journal.transition_operation(
             "u1", op.operation_id, ResetOperationStatus.CHAT_DELETE_PENDING, claim=claim_w1
         )
 
-        # Let W1's lease expire deterministically before W2 claims.
+        # Let W1's lease become eligible for takeover, then W2 runs full 4-stage handoff (gen=2).
         await asyncio.sleep(0.08)
-
-        # Un-superseded expired W1 MUST NOT renew its own expired lease or continue.
         with pytest.raises(StaleResetClaimDomainError):
             repo.renew_reset_claim(claim_w1, lease_seconds=10.0)
 
-        # Worker 2 takes over -> claim_generation increments to 2!
-        rec2, ok2 = repo.claim_reset_operation(
+        r2_res, ok2 = repo.reserve_reset_takeover(
             "u1", op.operation_id, worker_id="w2", lease_seconds=10.0
         )
-        assert ok2 is True
-        assert rec2.claim_generation == 2
+        assert ok2 is True and r2_res.claim_generation == 2
+        _cg2, rfg2 = ss.fence_store.revoke_chat_reset_ownership(
+            "u1", operation_id=op.operation_id, reserved_generation=2, pending_worker_id="w2"
+        )
+        rec2 = repo.activate_reset_takeover(
+            "u1", op.operation_id, worker_id="w2", claim_generation=2, lease_seconds=10.0
+        )
         claim_w2 = ResetOrchestrator._make_claim(rec2)
-        # Concurrent active claim cannot be stolen by W3 before lease expiry.
-        _, ok3 = repo.claim_reset_operation(
+        # Concurrent active claim cannot be reserved by W3 before lease expiry.
+        _, ok3 = repo.reserve_reset_takeover(
             "u1", op.operation_id, worker_id="w3", lease_seconds=10.0
         )
         assert ok3 is False
 
-        # Propagate W2 claim_generation=2 into chat DB gate.
-        chat_claim_w2 = ss.fence_store.close_gate_for_reset(
+        chat_claim_w2 = ss.fence_store.activate_chat_reset_ownership(
             "u1",
             operation_id=op.operation_id,
             claim_generation=2,
             worker_id="w2",
+            expected_reset_fence_generation=rfg2,
             lease_expires_at=claim_w2.lease_expires_at,
         )
 
@@ -474,14 +488,9 @@ def test_reset_worker_claim_fencing_blocks_expired_worker_everywhere(
         with pytest.raises(StaleResetClaimDomainError):
             repo.close_mutation_gate("u1", op.operation_id, claim=claim_w1)
         with pytest.raises(StaleResetClaimDomainError):
-            ss.fence_store.close_gate_for_reset(
-                "u1",
-                operation_id=op.operation_id,
-                claim_generation=1,
-                worker_id="w1",
-                lease_expires_at=claim_w2.lease_expires_at,
+            ss.fence_store.revoke_chat_reset_ownership(
+                "u1", operation_id=op.operation_id, reserved_generation=1, pending_worker_id="w1"
             )
-        # Stale chat delete (and user_states delete) rejected inside chat DB TX; session still intact!
         with pytest.raises(StaleResetClaimDomainError):
             with bind_chat_reset_claim(chat_claim_w1):
                 await ss.delete_session(
@@ -492,21 +501,28 @@ def test_reset_worker_claim_fencing_blocks_expired_worker_everywhere(
                 await ss.delete_user_states_for_reset(app_name=CHAT_APP_NAME, user_id="u1")
         assert _count_chat_rows(chat_db, "u1")[0] == 1
 
-        # Stale clinical deletion rejected before deleting any rows or completing!
         with pytest.raises(StaleResetClaimDomainError):
             repo.delete_all_user_data("u1", operation_id=op.operation_id, claim=claim_w1)
         assert len(repo.list_reports("u1")) == 1
 
-        # Stale W1 cannot reopen chat gate or release W2's lease!
+        from database.models import ResetCompletionAuthorization
+
+        forged_w1_auth = ResetCompletionAuthorization(
+            operation_id=op.operation_id,
+            user_id="u1",
+            worker_id="w1",
+            claim_generation=1,
+            completion_token="forged",
+        )
         with pytest.raises(StaleResetClaimDomainError):
             ss.fence_store.reopen_gate_after_reset(
-                "u1", operation_id=op.operation_id, claim_generation=1, worker_id="w1"
+                forged_w1_auth, clinical_verifier=repo.verify_completion_authorization
             )
         assert repo.release_reset_operation_claim(claim_w1) is False
         current = journal.get_operation("u1", op.operation_id)
         assert (current.worker_id, current.claim_generation) == ("w2", 2)
 
-        # W2 executes cleanly to completion and reopens both gates!
+        # W2 executes cleanly to completion and reopens both gates with issued completion_auth!
         with bind_chat_reset_claim(chat_claim_w2):
             await ss.delete_session(
                 app_name=CHAT_APP_NAME, user_id="u1", session_id=sess.id
@@ -518,9 +534,15 @@ def test_reset_worker_claim_fencing_blocks_expired_worker_everywhere(
             ResetOperationStatus.CLINICAL_DELETE_PENDING,
             claim=claim_w2,
         )
-        repo.delete_all_user_data("u1", operation_id=op.operation_id, claim=claim_w2)
+        comp_auth = repo.delete_all_user_data(
+            "u1", operation_id=op.operation_id, claim=claim_w2
+        )
+        assert comp_auth is not None
         ss.fence_store.reopen_gate_after_reset(
-            "u1", operation_id=op.operation_id, claim_generation=2, worker_id="w2"
+            comp_auth,
+            chat_generation=chat_claim_w2.chat_generation,
+            reset_fence_generation=chat_claim_w2.reset_fence_generation,
+            clinical_verifier=repo.verify_completion_authorization,
         )
         done = journal.get_operation("u1", op.operation_id)
         assert done.status == ResetOperationStatus.COMPLETED
