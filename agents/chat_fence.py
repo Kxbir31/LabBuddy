@@ -12,6 +12,7 @@ from typing import Any
 
 from database.models import (
     ChatWritePermit,
+    ResetActivationAuthorization,
     ResetChatFenceClaim,
     ResetCompletionAuthorization,
 )
@@ -230,10 +231,12 @@ class ChatFenceStore:
         *,
         clock: Callable[[], datetime.datetime] | None = None,
         clinical_verifier: Callable[[ResetCompletionAuthorization], bool] | None = None,
+        activation_verifier: Callable[[ResetActivationAuthorization], bool] | None = None,
     ) -> None:
         self.db_path = Path(db_path)
         self._clock = clock or (lambda: datetime.datetime.now(datetime.timezone.utc))
         self._clinical_verifier = clinical_verifier
+        self._activation_verifier = activation_verifier
         self._schema_lock = threading.Lock()
         self._schema_ready = False
 
@@ -241,6 +244,26 @@ class ChatFenceStore:
         self, verifier: Callable[[ResetCompletionAuthorization], bool] | None
     ) -> None:
         self._clinical_verifier = verifier
+
+    def set_activation_verifier(
+        self, verifier: Callable[[ResetActivationAuthorization], bool] | None
+    ) -> None:
+        self._activation_verifier = verifier
+
+    def is_gate_closed(self, user_id: str) -> bool:
+        """Return True if chat admission is currently closed for user_id."""
+        if not self.db_path.is_file():
+            return False
+        self._ensure_schema()
+        conn = self._open_conn()
+        try:
+            row = conn.execute(
+                "SELECT admission_closed FROM chat_user_gates WHERE user_id = ?;",
+                (user_id,),
+            ).fetchone()
+            return row is not None and int(row["admission_closed"]) == 1
+        finally:
+            conn.close()
 
     def _now_iso(self) -> str:
         return _format_utc_iso_ms(self._clock())
@@ -578,13 +601,34 @@ class ChatFenceStore:
         worker_id: str,
         expected_reset_fence_generation: int,
         lease_expires_at: str = "",
+        activation_auth: ResetActivationAuthorization | None = None,
+        activation_verifier: Callable[[ResetActivationAuthorization], bool] | None = None,
     ) -> ResetChatFenceClaim:
-        """Stage D: Grant reset-side chat permissions only after Stage B revocation and Stage C activation."""
+        """Stage D: Grant reset-side chat permissions only after verified Stage C clinical activation."""
+        verifier = activation_verifier or self._activation_verifier
+        if (
+            activation_auth is None
+            or not activation_auth.activation_token
+            or activation_auth.user_id != user_id
+            or activation_auth.operation_id != operation_id
+            or activation_auth.worker_id != worker_id
+            or activation_auth.claim_generation != claim_generation
+            or verifier is None
+            or not verifier(activation_auth)
+        ):
+            raise StaleResetClaimDomainError(
+                "Valid, unexpired clinical Stage C activation authorization is required for Stage D."
+            )
+
         self._ensure_schema()
         conn = self._open_conn()
         try:
             conn.execute("BEGIN IMMEDIATE;")
             try:
+                if not verifier(activation_auth):
+                    raise StaleResetClaimDomainError(
+                        "Clinical Stage C activation expired or was superseded before chat activation."
+                    )
                 now_iso = self._now_iso()
                 cursor = conn.execute(
                     """
@@ -617,6 +661,12 @@ class ChatFenceStore:
                 if cursor.rowcount != 1:
                     raise StaleResetClaimDomainError(
                         "Cannot activate chat reset ownership: revocation was superseded or incomplete."
+                    )
+                # Final clinical re-check inside chat BEGIN IMMEDIATE before commit closes
+                # the cross-DB race window where Stage A/expiration ran concurrently.
+                if not verifier(activation_auth):
+                    raise StaleResetClaimDomainError(
+                        "Clinical Stage C activation was superseded or expired prior to Stage D commit."
                     )
                 updated = conn.execute(
                     "SELECT generation, reset_fence_generation FROM chat_user_gates WHERE user_id = ?;",

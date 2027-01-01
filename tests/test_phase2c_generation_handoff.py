@@ -228,11 +228,16 @@ def test_two_phase_handoff_revocation_and_clock_rollback_immunity(
     repo = ReportRepository(clin_db, clock=clock)
     _seed_user_report(repo, "u1", "u1@example.com")
     ss = FencedSqliteSessionService(
-        str(chat_db), clinical_verifier=repo.verify_completion_authorization
+        str(chat_db),
+        clinical_verifier=repo.verify_completion_authorization,
+        activation_verifier=repo.verify_activation_authorization,
     )
     assert ss.fence_store is not None
     fence = ChatFenceStore(
-        chat_db, clock=clock, clinical_verifier=repo.verify_completion_authorization
+        chat_db,
+        clock=clock,
+        clinical_verifier=repo.verify_completion_authorization,
+        activation_verifier=repo.verify_activation_authorization,
     )
 
     journal = ResetJournalService(repo)
@@ -272,6 +277,7 @@ def test_two_phase_handoff_revocation_and_clock_rollback_immunity(
             worker_id="wA",
             expected_reset_fence_generation=rfg_a,
             lease_expires_at=claim_a.lease_expires_at,
+            activation_auth=repo.make_activation_authorization(act_a),
         )
         assert chat_claim_a.claim_generation == 1
 
@@ -395,6 +401,7 @@ def test_two_phase_handoff_revocation_and_clock_rollback_immunity(
             worker_id="wB",
             expected_reset_fence_generation=rfg_b,
             lease_expires_at=claim_b.lease_expires_at,
+            activation_auth=repo.make_activation_authorization(act_b),
         )
         assert chat_claim_b.reset_fence_generation > rfg_b
 
@@ -442,7 +449,9 @@ def test_crash_and_restart_recovery_after_every_handoff_stage(
     repo1 = ReportRepository(clin_db, clock=clock)
     _seed_user_report(repo1, "u1", "u1@example.com")
     ss1 = FencedSqliteSessionService(
-        str(chat_db), clinical_verifier=repo1.verify_completion_authorization
+        str(chat_db),
+        clinical_verifier=repo1.verify_completion_authorization,
+        activation_verifier=repo1.verify_activation_authorization,
     )
     assert ss1.fence_store is not None
     journal1 = ResetJournalService(repo1)
@@ -484,6 +493,7 @@ def test_crash_and_restart_recovery_after_every_handoff_stage(
                         worker_id="w1",
                         expected_reset_fence_generation=rfg1,
                         lease_expires_at=c1.lease_expires_at,
+                        activation_auth=repo1.make_activation_authorization(act1),
                     )
                     if crash_stage in {
                         "after_chat_delete",
@@ -511,7 +521,10 @@ def test_crash_and_restart_recovery_after_every_handoff_stage(
                         )
                     if crash_stage in {"after_clinical_delete", "after_completion"}:
                         comp_auth = repo1.delete_all_user_data(
-                            "u1", operation_id=op.operation_id, claim=c1
+                            "u1",
+                            operation_id=op.operation_id,
+                            claim=c1,
+                            finalize=(crash_stage == "after_completion"),
                         )
                         assert comp_auth is not None
                         if crash_stage == "after_completion":
@@ -527,7 +540,9 @@ def test_crash_and_restart_recovery_after_every_handoff_stage(
         clock.advance(10.0)
         repo2 = ReportRepository(clin_db, clock=clock)
         ss2 = FencedSqliteSessionService(
-            str(chat_db), clinical_verifier=repo2.verify_completion_authorization
+            str(chat_db),
+            clinical_verifier=repo2.verify_completion_authorization,
+            activation_verifier=repo2.verify_activation_authorization,
         )
         orch2 = ResetOrchestrator(
             repository=repo2,
@@ -546,7 +561,7 @@ def test_crash_and_restart_recovery_after_every_handoff_stage(
         assert repo2.list_reports("u1") == []
         assert _count_chat_rows(chat_db, "u1") == (0, 0, 0)
         assert _read_chat_gate(chat_db, "u1")["admission_closed"] == 0
-        if crash_stage not in {"after_clinical_delete", "after_completion"}:
+        if crash_stage != "after_completion":
             assert op.operation_id in recovered
 
         # Normal clinical & chat writes must work again once reset completed.
@@ -580,7 +595,9 @@ def test_concurrent_takeover_attempts_single_winner_monotonic_generations(
     repo = ReportRepository(clin_db, clock=clock)
     _seed_user_report(repo, "u1", "u1@example.com")
     ss = FencedSqliteSessionService(
-        str(chat_db), clinical_verifier=repo.verify_completion_authorization
+        str(chat_db),
+        clinical_verifier=repo.verify_completion_authorization,
+        activation_verifier=repo.verify_activation_authorization,
     )
     assert ss.fence_store is not None
     journal = ResetJournalService(repo)
@@ -610,6 +627,7 @@ def test_concurrent_takeover_attempts_single_winner_monotonic_generations(
         worker_id="w0",
         expected_reset_fence_generation=rfg0,
         lease_expires_at="2099-01-01T00:00:00.000+00:00",
+        activation_auth=repo.make_activation_authorization(act0),
     )
     clock.advance(10.0)
 
@@ -682,6 +700,7 @@ def test_concurrent_takeover_attempts_single_winner_monotonic_generations(
         worker_id=winner_wid,
         expected_reset_fence_generation=rfg_w,
         lease_expires_at="2099-01-01T00:00:00.000+00:00",
+        activation_auth=repo.make_activation_authorization(act_w),
     )
     assert chat_w.worker_id == winner_wid
     assert chat_w.claim_generation == 2
@@ -700,7 +719,9 @@ def test_stale_heartbeat_stale_gate_reopen_and_completed_operation_cannot_reopen
     repo = ReportRepository(clin_db, clock=clock)
     _seed_user_report(repo, "u1", "u1@example.com")
     ss = FencedSqliteSessionService(
-        str(chat_db), clinical_verifier=repo.verify_completion_authorization
+        str(chat_db),
+        clinical_verifier=repo.verify_completion_authorization,
+        activation_verifier=repo.verify_activation_authorization,
     )
     assert ss.fence_store is not None
     journal = ResetJournalService(repo)
@@ -734,6 +755,7 @@ def test_stale_heartbeat_stale_gate_reopen_and_completed_operation_cannot_reopen
             worker_id="wA",
             expected_reset_fence_generation=rfg1,
             lease_expires_at=claim_a.lease_expires_at,
+            activation_auth=repo.make_activation_authorization(act1),
         )
 
         # Advance clock -> B reserves takeover (gen=2) and runs full reset to completion.
@@ -834,10 +856,10 @@ def test_v6_to_v7_migration_preserves_existing_reset_operations(tmp_path: Path) 
 
     report = ensure_schema_and_migrate(db_path)
     assert report.from_version == 6
-    assert report.to_version == SCHEMA_VERSION == 7
+    assert report.to_version == SCHEMA_VERSION == 8
 
     with open_connection(db_path) as conn:
-        assert int(conn.execute("PRAGMA user_version").fetchone()[0]) == 7
+        assert int(conn.execute("PRAGMA user_version").fetchone()[0]) == 8
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
         row = conn.execute(

@@ -191,7 +191,11 @@ class ReportAppService:
             rebuilder_hook = (
                 None
                 if rebuild_user_memory is _ORIGINAL_REBUILD_USER_MEMORY
-                else (lambda _conn, uid: rebuild_user_memory(self.repository, uid))
+                else (
+                    lambda _conn, uid: rebuild_user_memory(
+                        self.repository, uid, mutation_permit=permit
+                    )
+                )
             )
             try:
                 self.repository.heartbeat_mutation_permit(

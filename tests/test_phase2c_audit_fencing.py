@@ -116,7 +116,11 @@ def test_adk_pause_after_permit_check_rejected_by_chat_db_tx_fence(
     repo = ReportRepository(clin_db)
     repo.create_user("u1", "u1@example.com", "U1", "hash")
 
-    ss = FencedSqliteSessionService(str(chat_db))
+    ss = FencedSqliteSessionService(
+        str(chat_db),
+        clinical_verifier=repo.verify_completion_authorization,
+        activation_verifier=repo.verify_activation_authorization,
+    )
     assert ss.fence_store is not None
     orch = ResetOrchestrator(
         repository=repo,
@@ -227,6 +231,7 @@ def test_adk_pause_after_permit_check_rejected_by_chat_db_tx_fence(
             worker_id="r1",
             expected_reset_fence_generation=revoked_rfg,
             lease_expires_at=op_closed_claim.lease_expires_at,
+            activation_auth=repo.make_activation_authorization(act_rec),
         )
         with pytest.raises((MutationBlockedByResetDomainError, StaleMutationPermitDomainError)):
             with bind_chat_writer_permit(closed_permit):
@@ -321,7 +326,11 @@ def test_adk_commit_just_before_fence_close_is_deleted_and_stale_create_session_
     repo = ReportRepository(clin_db)
     repo.create_user("u1", "u1@example.com", "U1", "hash")
 
-    ss = FencedSqliteSessionService(str(chat_db))
+    ss = FencedSqliteSessionService(
+        str(chat_db),
+        clinical_verifier=repo.verify_completion_authorization,
+        activation_verifier=repo.verify_activation_authorization,
+    )
     assert ss.fence_store is not None
     orch = ResetOrchestrator(
         repository=repo,
@@ -405,7 +414,11 @@ def test_reset_worker_claim_fencing_blocks_expired_worker_everywhere(
         rebuild_memory=False,
     )
 
-    ss = FencedSqliteSessionService(str(chat_db))
+    ss = FencedSqliteSessionService(
+        str(chat_db),
+        clinical_verifier=repo.verify_completion_authorization,
+        activation_verifier=repo.verify_activation_authorization,
+    )
     assert ss.fence_store is not None
     journal = ResetJournalService(repo)
     op, _ = journal.create_or_get_operation("u1", "claim-fence-key")
@@ -436,6 +449,7 @@ def test_reset_worker_claim_fencing_blocks_expired_worker_everywhere(
             worker_id="w1",
             expected_reset_fence_generation=rfg1,
             lease_expires_at=claim_w1.lease_expires_at,
+            activation_auth=repo.make_activation_authorization(rec1),
         )
         repo.close_mutation_gate("u1", op.operation_id, claim=claim_w1)
         journal.transition_operation(
@@ -471,6 +485,7 @@ def test_reset_worker_claim_fencing_blocks_expired_worker_everywhere(
             worker_id="w2",
             expected_reset_fence_generation=rfg2,
             lease_expires_at=claim_w2.lease_expires_at,
+            activation_auth=repo.make_activation_authorization(rec2),
         )
 
         # Now test EVERY stale W1 operation MUST fail and mutate zero state:
@@ -560,7 +575,11 @@ def test_claim_renewal_during_lengthy_paginated_deletion(tmp_path: Path) -> None
     repo = ReportRepository(clin_db)
     repo.create_user("u1", "u1@example.com", "U1", "hash")
 
-    ss = FencedSqliteSessionService(str(chat_db))
+    ss = FencedSqliteSessionService(
+        str(chat_db),
+        clinical_verifier=repo.verify_completion_authorization,
+        activation_verifier=repo.verify_activation_authorization,
+    )
     assert ss.fence_store is not None
     # Minimum lease in ResetOrchestrator is 0.20s; 4 pages * 0.08s = 0.32s (> 0.20s).
     orch = ResetOrchestrator(
@@ -623,7 +642,11 @@ def test_long_running_chat_permit_heartbeat_keeps_healthy_turn_alive_and_blocks_
     repo.create_user("u1", "u1@example.com", "U1", "hash")
     repo.create_user("u2", "u2@example.com", "U2", "hash")
 
-    ss = FencedSqliteSessionService(str(chat_db))
+    ss = FencedSqliteSessionService(
+        str(chat_db),
+        clinical_verifier=repo.verify_completion_authorization,
+        activation_verifier=repo.verify_activation_authorization,
+    )
     assert ss.fence_store is not None
     orch = ResetOrchestrator(
         repository=repo,
@@ -797,9 +820,9 @@ def test_concurrent_multi_worker_recovery_and_v5_to_v7_migration(
         conn.commit()
 
     rep = ensure_schema_and_migrate(v5_db)
-    assert (rep.from_version, rep.to_version) == (5, 7)
+    assert (rep.from_version, rep.to_version) == (5, 8)
     with open_connection(v5_db) as conn:
-        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 7
+        assert conn.execute("PRAGMA user_version;").fetchone()[0] == 8
         row = conn.execute(
             "SELECT claim_generation, ownership_state FROM user_reset_operations WHERE operation_id='op-v5';"
         ).fetchone()
@@ -867,9 +890,14 @@ def test_transaction_started_by_a_before_takeover_rejected_at_commit_boundary(
 
     repo = ReportRepository(clin_db, clock=_clock)
     repo.create_user("u1", "u1@example.com", "U1", "hash")
-    ss = FencedSqliteSessionService(str(chat_db))
+    ss = FencedSqliteSessionService(
+        str(chat_db),
+        clinical_verifier=repo.verify_completion_authorization,
+        activation_verifier=repo.verify_activation_authorization,
+    )
     assert ss.fence_store is not None
     ss.fence_store.set_clinical_verifier(repo.verify_completion_authorization)
+    ss.fence_store.set_activation_verifier(repo.verify_activation_authorization)
     journal = ResetJournalService(repo)
     op, _ = journal.create_or_get_operation("u1", "commit-revoke-k")
 
@@ -905,6 +933,7 @@ def test_transaction_started_by_a_before_takeover_rejected_at_commit_boundary(
             worker_id="wA",
             expected_reset_fence_generation=rfg1,
             lease_expires_at=c_a.lease_expires_at,
+            activation_auth=repo.make_activation_authorization(act_a),
         )
 
         # Case 1: Pause A right before entering BEGIN IMMEDIATE in chat DB while B runs Stage A + Stage B.
@@ -965,6 +994,7 @@ def test_transaction_started_by_a_before_takeover_rejected_at_commit_boundary(
             worker_id="wB",
             expected_reset_fence_generation=rfg2,
             lease_expires_at=c_b.lease_expires_at,
+            activation_auth=repo.make_activation_authorization(act_b),
         )
 
         @asynccontextmanager

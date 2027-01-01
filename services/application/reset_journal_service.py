@@ -26,13 +26,15 @@ _PHASE_ORDER: dict[ResetOperationPhase, int] = {
     ResetOperationPhase.REQUESTED: 0,
     ResetOperationPhase.CHAT_DELETE: 1,
     ResetOperationPhase.CLINICAL_DELETE: 2,
-    ResetOperationPhase.COMPLETED: 3,
+    ResetOperationPhase.FINALIZATION: 3,
+    ResetOperationPhase.COMPLETED: 4,
 }
 
 _STATUS_TO_PHASE: dict[ResetOperationStatus, ResetOperationPhase] = {
     ResetOperationStatus.REQUESTED: ResetOperationPhase.REQUESTED,
     ResetOperationStatus.CHAT_DELETE_PENDING: ResetOperationPhase.CHAT_DELETE,
     ResetOperationStatus.CLINICAL_DELETE_PENDING: ResetOperationPhase.CLINICAL_DELETE,
+    ResetOperationStatus.FINALIZATION_PENDING: ResetOperationPhase.FINALIZATION,
     ResetOperationStatus.COMPLETED: ResetOperationPhase.COMPLETED,
 }
 
@@ -53,6 +55,13 @@ ALLOWED_RESET_TRANSITIONS: dict[
     ),
     ResetOperationStatus.CLINICAL_DELETE_PENDING: frozenset(
         {
+            ResetOperationStatus.FINALIZATION_PENDING,
+            ResetOperationStatus.COMPLETED,
+            ResetOperationStatus.RECOVERY_REQUIRED,
+        }
+    ),
+    ResetOperationStatus.FINALIZATION_PENDING: frozenset(
+        {
             ResetOperationStatus.COMPLETED,
             ResetOperationStatus.RECOVERY_REQUIRED,
         }
@@ -61,6 +70,7 @@ ALLOWED_RESET_TRANSITIONS: dict[
         {
             ResetOperationStatus.CHAT_DELETE_PENDING,
             ResetOperationStatus.CLINICAL_DELETE_PENDING,
+            ResetOperationStatus.FINALIZATION_PENDING,
             ResetOperationStatus.COMPLETED,
         }
     ),
@@ -82,6 +92,13 @@ _ALLOWED_RECOVERY_TARGETS: dict[
     ResetOperationPhase.CLINICAL_DELETE: frozenset(
         {
             ResetOperationStatus.CLINICAL_DELETE_PENDING,
+            ResetOperationStatus.FINALIZATION_PENDING,
+            ResetOperationStatus.COMPLETED,
+        }
+    ),
+    ResetOperationPhase.FINALIZATION: frozenset(
+        {
+            ResetOperationStatus.FINALIZATION_PENDING,
             ResetOperationStatus.COMPLETED,
         }
     ),

@@ -22,6 +22,7 @@ from database.models import (
     ParameterAliasEntry,
     ParameterRegistryEntry,
     ReportExplanationCreate,
+    ResetActivationAuthorization,
     ResetCompletionAuthorization,
     ResetOperationPhase,
     ResetOperationRecord,
@@ -456,10 +457,12 @@ class ReportRepository:
         db_path: Path,
         *,
         clock: Callable[[], datetime.datetime] | None = None,
+        require_mutation_permit: bool = False,
     ) -> None:
         """Store the database path and ensure schema initialization and migrations."""
         self.db_path = db_path
         self._clock = clock or (lambda: datetime.datetime.now(datetime.timezone.utc))
+        self._require_mutation_permit = require_mutation_permit
         ensure_schema_and_migrate(self.db_path)
 
     def _now_utc(self) -> datetime.datetime:
@@ -506,7 +509,10 @@ class ReportRepository:
             connection.execute("BEGIN IMMEDIATE;")
             try:
                 _assert_mutation_permit_active_in_tx(
-                    connection, user_id, mutation_permit
+                    connection,
+                    user_id,
+                    mutation_permit,
+                    require_permit=self._require_mutation_permit,
                 )
                 existing_row = connection.execute(
                     "SELECT id, report_date FROM reports WHERE user_id = ? AND file_hash = ?;",
@@ -544,7 +550,10 @@ class ReportRepository:
                         self._rebuild_derived_memory_in_tx(connection, user_id)
 
                 _assert_mutation_permit_active_in_tx(
-                    connection, user_id, mutation_permit
+                    connection,
+                    user_id,
+                    mutation_permit,
+                    require_permit=self._require_mutation_permit,
                 )
                 connection.commit()
                 return report_id
@@ -766,7 +775,10 @@ class ReportRepository:
                 if owner_row is None:
                     raise ReportNotFoundError(f"Report #{report_id} not found.")
                 _assert_mutation_permit_active_in_tx(
-                    connection, owner_row["user_id"], mutation_permit
+                    connection,
+                    owner_row["user_id"],
+                    mutation_permit,
+                    require_permit=self._require_mutation_permit,
                 )
                 connection.execute(
                     "UPDATE reports SET is_excluded = ? WHERE id = ?;",
@@ -796,7 +808,10 @@ class ReportRepository:
                 if owner_row is None:
                     raise ReportNotFoundError(f"Report #{report_id} not found.")
                 _assert_mutation_permit_active_in_tx(
-                    connection, owner_row["user_id"], mutation_permit
+                    connection,
+                    owner_row["user_id"],
+                    mutation_permit,
+                    require_permit=self._require_mutation_permit,
                 )
                 connection.execute(
                     "DELETE FROM reports WHERE id = ?;", (report_id,)
@@ -815,8 +830,9 @@ class ReportRepository:
         keep_token_hash: str | None = None,
         operation_id: str | None = None,
         claim: ResetWorkerClaim | None = None,
+        finalize: bool = True,
     ) -> ResetCompletionAuthorization | None:
-        """Atomically delete all user clinical data, verify removal, and complete reset."""
+        """Atomically delete all user clinical data, verify removal, and complete or stage finalization."""
         if operation_id is not None and (
             claim is None or claim.operation_id != operation_id
         ):
@@ -883,61 +899,97 @@ class ReportRepository:
                         connection, user_id, claim, operation_id=operation_id
                     )
                     completion_token = str(uuid.uuid4())
-                    op_cursor = connection.execute(
-                        """
-                        UPDATE user_reset_operations
-                        SET status = ?,
-                            phase = ?,
-                            last_failure_code = NULL,
-                            ownership_state = ?,
-                            worker_id = NULL,
-                            pending_worker_id = NULL,
-                            pending_claim_generation = NULL,
-                            lease_expires_at = NULL,
-                            completion_token = ?,
-                            updated_at = ?,
-                            completed_at = COALESCE(completed_at, ?)
-                        WHERE operation_id = ?
-                          AND user_id = ?
-                          AND status != ?
-                          AND ownership_state = ?
-                          AND worker_id = ?
-                          AND claim_generation = ?;
-                        """,
-                        (
-                            ResetOperationStatus.COMPLETED.value,
-                            ResetOperationPhase.COMPLETED.value,
-                            ResetOwnershipState.COMPLETED.value,
-                            completion_token,
-                            now_iso,
-                            now_iso,
-                            operation_id,
-                            user_id,
-                            ResetOperationStatus.COMPLETED.value,
-                            ResetOwnershipState.ACTIVE.value,
-                            claim.worker_id,
-                            claim.claim_generation,
-                        ),
-                    )
-                    if op_cursor.rowcount != 1:
-                        raise StaleResetClaimDomainError(
-                            "Reset operation ownership was superseded before completion."
+                    if finalize:
+                        op_cursor = connection.execute(
+                            """
+                            UPDATE user_reset_operations
+                            SET status = ?,
+                                phase = ?,
+                                last_failure_code = NULL,
+                                ownership_state = ?,
+                                worker_id = NULL,
+                                pending_worker_id = NULL,
+                                pending_claim_generation = NULL,
+                                activation_token = NULL,
+                                lease_expires_at = NULL,
+                                completion_token = ?,
+                                updated_at = ?,
+                                completed_at = COALESCE(completed_at, ?)
+                            WHERE operation_id = ?
+                              AND user_id = ?
+                              AND status != ?
+                              AND ownership_state = ?
+                              AND worker_id = ?
+                              AND claim_generation = ?;
+                            """,
+                            (
+                                ResetOperationStatus.COMPLETED.value,
+                                ResetOperationPhase.COMPLETED.value,
+                                ResetOwnershipState.COMPLETED.value,
+                                completion_token,
+                                now_iso,
+                                now_iso,
+                                operation_id,
+                                user_id,
+                                ResetOperationStatus.COMPLETED.value,
+                                ResetOwnershipState.ACTIVE.value,
+                                claim.worker_id,
+                                claim.claim_generation,
+                            ),
                         )
-                    connection.execute(
-                        "DELETE FROM user_mutation_permits WHERE user_id = ? AND state != 'ACTIVE';",
-                        (user_id,),
-                    )
-                    connection.execute(
-                        """
-                        UPDATE user_mutation_gates
-                        SET admission_closed = 0,
-                            active_operation_id = NULL,
-                            gate_epoch = gate_epoch + 1,
-                            updated_at = ?
-                        WHERE user_id = ?;
-                        """,
-                        (now_iso, user_id),
-                    )
+                        if op_cursor.rowcount != 1:
+                            raise StaleResetClaimDomainError(
+                                "Reset operation ownership was superseded before completion."
+                            )
+                        connection.execute(
+                            "DELETE FROM user_mutation_permits WHERE user_id = ? AND state != 'ACTIVE';",
+                            (user_id,),
+                        )
+                        connection.execute(
+                            """
+                            UPDATE user_mutation_gates
+                            SET admission_closed = 0,
+                                active_operation_id = NULL,
+                                gate_epoch = gate_epoch + 1,
+                                updated_at = ?
+                            WHERE user_id = ?;
+                            """,
+                            (now_iso, user_id),
+                        )
+                    else:
+                        # Keep clinical admission closed until chat-gate reopening is verified.
+                        op_cursor = connection.execute(
+                            """
+                            UPDATE user_reset_operations
+                            SET status = ?,
+                                phase = ?,
+                                last_failure_code = NULL,
+                                completion_token = ?,
+                                updated_at = ?
+                            WHERE operation_id = ?
+                              AND user_id = ?
+                              AND status != ?
+                              AND ownership_state = ?
+                              AND worker_id = ?
+                              AND claim_generation = ?;
+                            """,
+                            (
+                                ResetOperationStatus.FINALIZATION_PENDING.value,
+                                ResetOperationPhase.FINALIZATION.value,
+                                completion_token,
+                                now_iso,
+                                operation_id,
+                                user_id,
+                                ResetOperationStatus.COMPLETED.value,
+                                ResetOwnershipState.ACTIVE.value,
+                                claim.worker_id,
+                                claim.claim_generation,
+                            ),
+                        )
+                        if op_cursor.rowcount != 1:
+                            raise StaleResetClaimDomainError(
+                                "Reset operation ownership was superseded before staging finalization."
+                            )
                     completion_auth = ResetCompletionAuthorization(
                         operation_id=operation_id,
                         user_id=user_id,
@@ -950,6 +1002,166 @@ class ReportRepository:
             except Exception:
                 connection.rollback()
                 raise
+        finally:
+            connection.close()
+
+    def finalize_reset_operation(
+        self,
+        user_id: str,
+        operation_id: str,
+        *,
+        claim: ResetWorkerClaim,
+    ) -> ResetOperationRecord:
+        """Atomically complete finalization and reopen clinical admission after chat gate verifies open."""
+        if claim.operation_id != operation_id or claim.user_id != user_id:
+            raise StaleResetClaimDomainError(
+                "Reset worker claim does not match target operation."
+            )
+        connection = open_connection(self.db_path)
+        try:
+            connection.execute("BEGIN IMMEDIATE;")
+            try:
+                _assert_reset_claim_in_tx(
+                    connection, user_id, claim, operation_id=operation_id
+                )
+                row = connection.execute(
+                    "SELECT * FROM user_reset_operations WHERE operation_id = ? AND user_id = ?;",
+                    (operation_id, user_id),
+                ).fetchone()
+                if row is None:
+                    raise ResetOperationNotFoundError(
+                        f"Reset operation '{operation_id}' not found."
+                    )
+                current = _row_to_reset_operation(row)
+                if current.phase != ResetOperationPhase.FINALIZATION:
+                    raise StaleResetClaimDomainError(
+                        "Cannot finalize reset operation before clinical deletion phase completes."
+                    )
+                remaining_counts = (
+                    connection.execute(
+                        "SELECT COUNT(*) FROM reports WHERE user_id = ?;", (user_id,)
+                    ).fetchone()[0],
+                    connection.execute(
+                        "SELECT COUNT(*) FROM report_explanations WHERE user_id = ?;",
+                        (user_id,),
+                    ).fetchone()[0],
+                    connection.execute(
+                        "SELECT COUNT(*) FROM test_profiles WHERE user_id = ?;",
+                        (user_id,),
+                    ).fetchone()[0],
+                    connection.execute(
+                        "SELECT COUNT(*) FROM change_log WHERE user_id = ?;", (user_id,)
+                    ).fetchone()[0],
+                    connection.execute(
+                        "SELECT COUNT(*) FROM result_review_events WHERE user_id = ?;",
+                        (user_id,),
+                    ).fetchone()[0],
+                )
+                if any(int(c) > 0 for c in remaining_counts):
+                    raise RuntimeError(
+                        "Finalization verification failed: user clinical records remained."
+                    )
+                now_iso = self._now_iso()
+                cursor = connection.execute(
+                    """
+                    UPDATE user_reset_operations
+                    SET status = ?,
+                        phase = ?,
+                        last_failure_code = NULL,
+                        ownership_state = ?,
+                        worker_id = NULL,
+                        pending_worker_id = NULL,
+                        pending_claim_generation = NULL,
+                        activation_token = NULL,
+                        lease_expires_at = NULL,
+                        updated_at = ?,
+                        completed_at = COALESCE(completed_at, ?)
+                    WHERE operation_id = ?
+                      AND user_id = ?
+                      AND status != ?
+                      AND phase = ?
+                      AND ownership_state = ?
+                      AND worker_id = ?
+                      AND claim_generation = ?;
+                    """,
+                    (
+                        ResetOperationStatus.COMPLETED.value,
+                        ResetOperationPhase.COMPLETED.value,
+                        ResetOwnershipState.COMPLETED.value,
+                        now_iso,
+                        now_iso,
+                        operation_id,
+                        user_id,
+                        ResetOperationStatus.COMPLETED.value,
+                        ResetOperationPhase.FINALIZATION.value,
+                        ResetOwnershipState.ACTIVE.value,
+                        claim.worker_id,
+                        claim.claim_generation,
+                    ),
+                )
+                if cursor.rowcount != 1:
+                    raise StaleResetClaimDomainError(
+                        "Reset operation ownership was superseded before finalization."
+                    )
+                connection.execute(
+                    "DELETE FROM user_mutation_permits WHERE user_id = ? AND state != 'ACTIVE';",
+                    (user_id,),
+                )
+                connection.execute(
+                    """
+                    UPDATE user_mutation_gates
+                    SET admission_closed = 0,
+                        active_operation_id = NULL,
+                        gate_epoch = gate_epoch + 1,
+                        updated_at = ?
+                    WHERE user_id = ?;
+                    """,
+                    (now_iso, user_id),
+                )
+                refreshed = connection.execute(
+                    "SELECT * FROM user_reset_operations WHERE operation_id = ? AND user_id = ?;",
+                    (operation_id, user_id),
+                ).fetchone()
+                assert refreshed is not None
+                connection.commit()
+                return _row_to_reset_operation(refreshed)
+            except Exception:
+                connection.rollback()
+                raise
+        finally:
+            connection.close()
+
+    def are_clinical_records_empty(self, user_id: str) -> bool:
+        """Verify read-only that zero user-owned clinical workspace records remain."""
+        connection = open_connection(self.db_path)
+        try:
+            for table in (
+                "reports",
+                "report_explanations",
+                "test_profiles",
+                "change_log",
+                "result_review_events",
+            ):
+                cnt = int(
+                    connection.execute(
+                        f"SELECT COUNT(*) FROM {table} WHERE user_id = ?;", (user_id,)
+                    ).fetchone()[0]
+                )
+                if cnt > 0:
+                    return False
+            return True
+        finally:
+            connection.close()
+
+    def is_mutation_gate_closed(self, user_id: str) -> bool:
+        """Return True if the user's clinical mutation gate is currently closed."""
+        connection = open_connection(self.db_path)
+        try:
+            row = connection.execute(
+                "SELECT admission_closed FROM user_mutation_gates WHERE user_id = ?;",
+                (user_id,),
+            ).fetchone()
+            return row is not None and int(row["admission_closed"]) == 1
         finally:
             connection.close()
 
@@ -1161,6 +1373,7 @@ class ReportRepository:
                         worker_id = CASE WHEN ? THEN NULL ELSE worker_id END,
                         pending_worker_id = CASE WHEN ? THEN NULL ELSE pending_worker_id END,
                         pending_claim_generation = CASE WHEN ? THEN NULL ELSE pending_claim_generation END,
+                        activation_token = CASE WHEN ? THEN NULL ELSE activation_token END,
                         lease_expires_at = CASE WHEN ? THEN NULL ELSE lease_expires_at END,
                         completion_token = ?,
                         updated_at = ?,
@@ -1174,6 +1387,7 @@ class ReportRepository:
                         next_failure,
                         1 if target_status == ResetOperationStatus.COMPLETED else 0,
                         1 if target_status == ResetOperationStatus.RECOVERY_REQUIRED else 0,
+                        1 if clear_lease else 0,
                         1 if clear_lease else 0,
                         1 if clear_lease else 0,
                         1 if clear_lease else 0,
@@ -1268,6 +1482,7 @@ class ReportRepository:
                         pending_worker_id = ?,
                         pending_claim_generation = ?,
                         claim_generation = ?,
+                        activation_token = NULL,
                         lease_expires_at = ?,
                         updated_at = ?
                     WHERE operation_id = ?
@@ -1313,16 +1528,42 @@ class ReportRepository:
         claim_generation: int,
         lease_seconds: float,
     ) -> ResetOperationRecord:
-        """Stage C: Activate clinical ownership after chat-side revocation has succeeded."""
+        """Stage C: Validate pending reservation (including unexpired lease) and activate clinical ownership."""
         connection = open_connection(self.db_path)
         try:
             connection.execute("BEGIN IMMEDIATE;")
             try:
                 now = self._now_utc()
+                row = connection.execute(
+                    "SELECT * FROM user_reset_operations "
+                    "WHERE operation_id = ? AND user_id = ?;",
+                    (operation_id, user_id),
+                ).fetchone()
+                if row is None:
+                    raise StaleResetClaimDomainError(
+                        "Pending takeover reservation was not found."
+                    )
+                current = _row_to_reset_operation(row)
+                raw_lease = row["lease_expires_at"]
+                if (
+                    current.status == ResetOperationStatus.COMPLETED
+                    or current.ownership_state != ResetOwnershipState.TAKEOVER_PENDING
+                    or current.pending_worker_id != worker_id
+                    or current.pending_claim_generation != claim_generation
+                    or current.claim_generation != claim_generation
+                    or current.lease_expires_at is None
+                    or raw_lease is None
+                    or current.lease_expires_at <= now
+                ):
+                    raise StaleResetClaimDomainError(
+                        "Pending takeover reservation expired, was superseded, or is invalid."
+                    )
+
                 now_iso = _format_utc_iso_ms(now)
                 lease_until_iso = _format_utc_iso_ms(
                     now + datetime.timedelta(seconds=max(0.05, lease_seconds))
                 )
+                activation_token = str(uuid.uuid4())
                 cursor = connection.execute(
                     """
                     UPDATE user_reset_operations
@@ -1330,6 +1571,7 @@ class ReportRepository:
                         worker_id = ?,
                         pending_worker_id = NULL,
                         pending_claim_generation = NULL,
+                        activation_token = ?,
                         lease_expires_at = ?,
                         updated_at = ?
                     WHERE operation_id = ?
@@ -1338,11 +1580,13 @@ class ReportRepository:
                       AND ownership_state = ?
                       AND pending_worker_id = ?
                       AND pending_claim_generation = ?
-                      AND claim_generation = ?;
+                      AND claim_generation = ?
+                      AND lease_expires_at = ?;
                     """,
                     (
                         ResetOwnershipState.ACTIVE.value,
                         worker_id,
+                        activation_token,
                         lease_until_iso,
                         now_iso,
                         operation_id,
@@ -1352,6 +1596,7 @@ class ReportRepository:
                         worker_id,
                         claim_generation,
                         claim_generation,
+                        str(raw_lease),
                     ),
                 )
                 if cursor.rowcount != 1:
@@ -1372,17 +1617,18 @@ class ReportRepository:
         finally:
             connection.close()
 
-    def verify_completion_authorization(
-        self, auth: ResetCompletionAuthorization
+    def verify_activation_authorization(
+        self, auth: ResetActivationAuthorization
     ) -> bool:
-        """Verify in clinical storage that COMPLETED status and completion_token belong to auth."""
-        if not auth.completion_token or auth.claim_generation < 1:
+        """Verify in clinical storage that Stage C activation is current, non-expired, and unrevoked."""
+        if not auth.activation_token or auth.claim_generation < 1:
             return False
         connection = open_connection(self.db_path)
         try:
             row = connection.execute(
                 """
-                SELECT status, ownership_state, claim_generation, completion_token
+                SELECT status, ownership_state, worker_id, claim_generation,
+                       activation_token, lease_expires_at
                 FROM user_reset_operations
                 WHERE operation_id = ? AND user_id = ?;
                 """,
@@ -1390,43 +1636,131 @@ class ReportRepository:
             ).fetchone()
             if row is None:
                 return False
+            lease_raw = row["lease_expires_at"]
+            if lease_raw is None:
+                return False
+            lease_dt = datetime.datetime.fromisoformat(str(lease_raw))
             return (
-                row["status"] == ResetOperationStatus.COMPLETED.value
-                and row["ownership_state"] == ResetOwnershipState.COMPLETED.value
+                row["status"] != ResetOperationStatus.COMPLETED.value
+                and row["ownership_state"] == ResetOwnershipState.ACTIVE.value
+                and row["worker_id"] == auth.worker_id
                 and int(row["claim_generation"]) == auth.claim_generation
-                and row["completion_token"] is not None
-                and str(row["completion_token"]) == auth.completion_token
+                and row["activation_token"] is not None
+                and str(row["activation_token"]) == auth.activation_token
+                and lease_dt > self._now_utc()
             )
         finally:
             connection.close()
 
-    def get_completion_authorization(
-        self, user_id: str, operation_id: str
-    ) -> ResetCompletionAuthorization | None:
-        """Fetch persisted completion authorization for a COMPLETED reset operation."""
+    @staticmethod
+    def make_activation_authorization(
+        record: ResetOperationRecord,
+    ) -> ResetActivationAuthorization:
+        """Build a ResetActivationAuthorization from an ACTIVE Stage C record."""
+        if (
+            record.ownership_state != ResetOwnershipState.ACTIVE
+            or record.worker_id is None
+            or record.claim_generation < 1
+            or not record.activation_token
+        ):
+            raise StaleResetClaimDomainError(
+                "Active Stage C record lacks a valid activation authorization token."
+            )
+        return ResetActivationAuthorization(
+            operation_id=record.operation_id,
+            user_id=record.user_id,
+            worker_id=record.worker_id,
+            claim_generation=record.claim_generation,
+            activation_token=record.activation_token,
+        )
+
+    def verify_completion_authorization(
+        self, auth: ResetCompletionAuthorization
+    ) -> bool:
+        """Verify completion authorization for FINALIZATION_PENDING or COMPLETED state."""
+        if not auth.completion_token or auth.claim_generation < 1:
+            return False
         connection = open_connection(self.db_path)
         try:
             row = connection.execute(
                 """
-                SELECT operation_id, user_id, status, ownership_state, claim_generation, completion_token
+                SELECT status, phase, ownership_state, worker_id, claim_generation, completion_token
+                FROM user_reset_operations
+                WHERE operation_id = ? AND user_id = ?;
+                """,
+                (auth.operation_id, auth.user_id),
+            ).fetchone()
+            if row is None or not row["completion_token"]:
+                return False
+            if (
+                int(row["claim_generation"]) != auth.claim_generation
+                or str(row["completion_token"]) != auth.completion_token
+            ):
+                return False
+            if (
+                row["status"] == ResetOperationStatus.COMPLETED.value
+                and row["ownership_state"] == ResetOwnershipState.COMPLETED.value
+            ):
+                return True
+            if (
+                row["status"] == ResetOperationStatus.FINALIZATION_PENDING.value
+                and row["phase"] == ResetOperationPhase.FINALIZATION.value
+                and row["ownership_state"] == ResetOwnershipState.ACTIVE.value
+                and row["worker_id"] == auth.worker_id
+            ):
+                return True
+            return False
+        finally:
+            connection.close()
+
+    def get_completion_authorization(
+        self,
+        user_id: str,
+        operation_id: str,
+        *,
+        claim: ResetWorkerClaim | None = None,
+    ) -> ResetCompletionAuthorization | None:
+        """Fetch persisted completion authorization for FINALIZATION_PENDING or COMPLETED state."""
+        connection = open_connection(self.db_path)
+        try:
+            row = connection.execute(
+                """
+                SELECT operation_id, user_id, status, phase, ownership_state,
+                       worker_id, claim_generation, completion_token
                 FROM user_reset_operations
                 WHERE operation_id = ? AND user_id = ?;
                 """,
                 (operation_id, user_id),
             ).fetchone()
-            if (
-                row is None
-                or row["status"] != ResetOperationStatus.COMPLETED.value
-                or not row["completion_token"]
-            ):
+            if row is None or not row["completion_token"]:
                 return None
-            return ResetCompletionAuthorization(
-                operation_id=str(row["operation_id"]),
-                user_id=str(row["user_id"]),
-                worker_id="recovery-reconcile",
-                claim_generation=int(row["claim_generation"]),
-                completion_token=str(row["completion_token"]),
-            )
+            if (
+                row["status"] == ResetOperationStatus.FINALIZATION_PENDING.value
+                and row["phase"] == ResetOperationPhase.FINALIZATION.value
+            ):
+                if (
+                    claim is None
+                    or row["ownership_state"] != ResetOwnershipState.ACTIVE.value
+                    or row["worker_id"] != claim.worker_id
+                    or int(row["claim_generation"]) != claim.claim_generation
+                ):
+                    return None
+                return ResetCompletionAuthorization(
+                    operation_id=str(row["operation_id"]),
+                    user_id=str(row["user_id"]),
+                    worker_id=claim.worker_id,
+                    claim_generation=claim.claim_generation,
+                    completion_token=str(row["completion_token"]),
+                )
+            if row["status"] == ResetOperationStatus.COMPLETED.value:
+                return ResetCompletionAuthorization(
+                    operation_id=str(row["operation_id"]),
+                    user_id=str(row["user_id"]),
+                    worker_id="recovery-reconcile",
+                    claim_generation=int(row["claim_generation"]),
+                    completion_token=str(row["completion_token"]),
+                )
+            return None
         finally:
             connection.close()
 
@@ -1522,6 +1856,7 @@ class ReportRepository:
                     UPDATE user_reset_operations
                     SET ownership_state = ?,
                         worker_id = NULL,
+                        activation_token = NULL,
                         lease_expires_at = NULL,
                         updated_at = ?
                     WHERE operation_id = ?
@@ -2039,7 +2374,10 @@ class ReportRepository:
             connection.execute("BEGIN IMMEDIATE;")
             try:
                 _assert_mutation_permit_active_in_tx(
-                    connection, user_id, mutation_permit
+                    connection,
+                    user_id,
+                    mutation_permit,
+                    require_permit=self._require_mutation_permit,
                 )
                 connection.execute(
                     "DELETE FROM test_profiles WHERE user_id = ?;", (user_id,)
@@ -2055,7 +2393,10 @@ class ReportRepository:
                         transition = transition.model_copy(update={"user_id": user_id})
                     _insert_transition_row(connection, transition)
                 _assert_mutation_permit_active_in_tx(
-                    connection, user_id, mutation_permit
+                    connection,
+                    user_id,
+                    mutation_permit,
+                    require_permit=self._require_mutation_permit,
                 )
                 connection.commit()
             except Exception:
@@ -2119,7 +2460,10 @@ class ReportRepository:
             connection.execute("BEGIN IMMEDIATE;")
             try:
                 _assert_mutation_permit_active_in_tx(
-                    connection, user_id, mutation_permit
+                    connection,
+                    user_id,
+                    mutation_permit,
+                    require_permit=self._require_mutation_permit,
                 )
                 for note in notes:
                     if note.user_id != user_id:
@@ -2452,7 +2796,10 @@ class ReportRepository:
             connection.execute("BEGIN IMMEDIATE;")
             try:
                 _assert_mutation_permit_active_in_tx(
-                    connection, user_id, mutation_permit
+                    connection,
+                    user_id,
+                    mutation_permit,
+                    require_permit=self._require_mutation_permit,
                 )
                 placeholders = ", ".join("?" for _ in owned_check_ids)
                 owned_rows = connection.execute(
@@ -3030,7 +3377,10 @@ class ReportRepository:
             connection.execute("BEGIN IMMEDIATE;")
             try:
                 _assert_mutation_permit_active_in_tx(
-                    connection, user_id, mutation_permit
+                    connection,
+                    user_id,
+                    mutation_permit,
+                    require_permit=self._require_mutation_permit,
                 )
                 report_row = connection.execute(
                     "SELECT id, user_id, extraction_metadata_json FROM reports WHERE id = ?;",
@@ -3280,14 +3630,10 @@ def _assert_mutation_permit_active_in_tx(
     connection: sqlite3.Connection,
     user_id: str,
     permit: MutationPermit | None,
+    *,
+    require_permit: bool = False,
 ) -> None:
-    """Verify inside an active write transaction that permit is live and gate is open."""
-    if permit is None:
-        return
-    if permit.user_id != user_id:
-        raise StaleMutationPermitDomainError(
-            "Mutation permit does not match authenticated user."
-        )
+    """Verify inside an active write transaction that reset gate is open and permit is live."""
     active_reset = connection.execute(
         "SELECT 1 FROM user_reset_operations WHERE user_id = ? AND status != ? LIMIT 1;",
         (user_id, ResetOperationStatus.COMPLETED.value),
@@ -3300,15 +3646,24 @@ def _assert_mutation_permit_active_in_tx(
         "SELECT admission_closed, gate_epoch FROM user_mutation_gates WHERE user_id = ?;",
         (user_id,),
     ).fetchone()
-    if gate_row is not None:
-        if int(gate_row["admission_closed"]) == 1:
-            raise MutationBlockedByResetDomainError(
-                "Your workspace data reset is in progress. New changes are temporarily blocked."
-            )
-        if int(gate_row["gate_epoch"]) != permit.gate_epoch:
+    if gate_row is not None and int(gate_row["admission_closed"]) == 1:
+        raise MutationBlockedByResetDomainError(
+            "Your workspace data reset is in progress. New changes are temporarily blocked."
+        )
+    if permit is None:
+        if require_permit or gate_row is not None:
             raise StaleMutationPermitDomainError(
-                "Mutation permit epoch is stale after a reset boundary."
+                "An active mutation permit is required for clinical workspace writes."
             )
+        return
+    if permit.user_id != user_id:
+        raise StaleMutationPermitDomainError(
+            "Mutation permit does not match authenticated user."
+        )
+    if gate_row is not None and int(gate_row["gate_epoch"]) != permit.gate_epoch:
+        raise StaleMutationPermitDomainError(
+            "Mutation permit epoch is stale after a reset boundary."
+        )
     now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
     permit_row = connection.execute(
         "SELECT state, expires_at FROM user_mutation_permits "
@@ -3412,6 +3767,9 @@ def _row_to_reset_operation(row: sqlite3.Row) -> ResetOperationRecord:
         ),
         pending_claim_generation=(
             int(pending_gen_raw) if pending_gen_raw is not None else None
+        ),
+        activation_token=(
+            row["activation_token"] if "activation_token" in keys else None
         ),
         completion_token=(
             row["completion_token"] if "completion_token" in keys else None

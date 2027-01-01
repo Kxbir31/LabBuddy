@@ -50,6 +50,7 @@ def create_app(app_settings: AppSettings | None = None) -> FastAPI:
     chat_session_service = FencedSqliteSessionService(
         db_path=str(chat_session_db),
         clinical_verifier=repository.verify_completion_authorization,
+        activation_verifier=repository.verify_activation_authorization,
     )
     reset_orchestrator = ResetOrchestrator(
         repository=repository,

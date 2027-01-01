@@ -39,7 +39,7 @@ from database.schema import (
     CREATE_USER_SESSIONS_TABLE,
     CREATE_USERS_TABLE,
     SCHEMA_VERSION,
-    V7_DDL_STATEMENTS,
+    V8_DDL_STATEMENTS,
 )
 from services.result_schemas import REASON_UNMAPPED_TEST_NAME
 from services.test_catalog import (
@@ -1087,10 +1087,110 @@ def _migrate_v6_to_v7(db_path: Path) -> MigrationReport:
         connection.close()
 
 
+def _migrate_v7_to_v8(db_path: Path) -> MigrationReport:
+    """Migrate a v7 DB to v8 (FINALIZATION_PENDING state and activation_token)."""
+    connection = open_connection(db_path)
+    try:
+        connection.execute("PRAGMA foreign_keys = OFF;")
+        connection.execute("BEGIN IMMEDIATE;")
+        try:
+            connection.execute(
+                """
+                CREATE TABLE user_reset_operations_v8 (
+                    operation_id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+                    idempotency_key TEXT NOT NULL,
+                    status TEXT NOT NULL
+                        CHECK (status IN (
+                            'REQUESTED',
+                            'CHAT_DELETE_PENDING',
+                            'CLINICAL_DELETE_PENDING',
+                            'FINALIZATION_PENDING',
+                            'RECOVERY_REQUIRED',
+                            'COMPLETED'
+                        )),
+                    phase TEXT NOT NULL
+                        CHECK (phase IN (
+                            'REQUESTED',
+                            'CHAT_DELETE',
+                            'CLINICAL_DELETE',
+                            'FINALIZATION',
+                            'COMPLETED'
+                        )),
+                    attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
+                    last_failure_code TEXT,
+                    worker_id TEXT,
+                    lease_expires_at TEXT,
+                    claim_generation INTEGER NOT NULL DEFAULT 0 CHECK (claim_generation >= 0),
+                    ownership_state TEXT NOT NULL DEFAULT 'UNCLAIMED'
+                        CHECK (ownership_state IN ('UNCLAIMED', 'TAKEOVER_PENDING', 'ACTIVE', 'COMPLETED')),
+                    pending_worker_id TEXT,
+                    pending_claim_generation INTEGER,
+                    activation_token TEXT,
+                    completion_token TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    completed_at TEXT,
+                    CHECK (
+                        (status = 'COMPLETED' AND phase = 'COMPLETED' AND completed_at IS NOT NULL)
+                        OR (status != 'COMPLETED' AND completed_at IS NULL)
+                    ),
+                    UNIQUE (user_id, idempotency_key)
+                );
+                """
+            )
+            cols = _column_names(connection, "user_reset_operations")
+            act_expr = "activation_token" if "activation_token" in cols else "NULL"
+            connection.execute(
+                f"""
+                INSERT INTO user_reset_operations_v8 (
+                    operation_id, user_id, idempotency_key, status, phase, attempt_count,
+                    last_failure_code, worker_id, lease_expires_at, claim_generation,
+                    ownership_state, pending_worker_id, pending_claim_generation,
+                    activation_token, completion_token, created_at, updated_at, completed_at
+                )
+                SELECT
+                    operation_id, user_id, idempotency_key, status, phase, attempt_count,
+                    last_failure_code, worker_id, lease_expires_at, claim_generation,
+                    ownership_state, pending_worker_id, pending_claim_generation,
+                    {act_expr}, completion_token, created_at, updated_at, completed_at
+                FROM user_reset_operations;
+                """
+            )
+            connection.execute("DROP TABLE user_reset_operations;")
+            connection.execute(
+                "ALTER TABLE user_reset_operations_v8 RENAME TO user_reset_operations;"
+            )
+            for idx_sql in CREATE_USER_RESET_OPERATIONS_INDEXES:
+                connection.execute(idx_sql)
+
+            connection.execute("PRAGMA foreign_keys = ON;")
+            fk_violations = connection.execute("PRAGMA foreign_key_check;").fetchall()
+            if fk_violations:
+                raise RuntimeError(
+                    f"Foreign key check failed during v7->v8 migration: {len(fk_violations)} violation(s)."
+                )
+
+            connection.execute("PRAGMA user_version = 8;")
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+
+        wal_mode = enable_wal_mode(connection)
+        return MigrationReport(
+            from_version=7,
+            to_version=8,
+            wal_mode=wal_mode,
+        )
+    finally:
+        connection.close()
+
+
 def ensure_schema_and_migrate(
     db_path: Path, catalog: list[CatalogEntry] | None = None
 ) -> MigrationReport:
-    """Initialize a fresh DB at v7, migrate v1->v2->v3->v4->v5->v6->v7, or verify v7."""
+    """Initialize a fresh DB at v8, migrate v1..v7->v8, or verify v8."""
     connection = open_connection(db_path)
     try:
         current_version = int(
@@ -1099,7 +1199,7 @@ def ensure_schema_and_migrate(
         if current_version == 0:
             connection.execute("BEGIN IMMEDIATE;")
             try:
-                for stmt in V7_DDL_STATEMENTS:
+                for stmt in V8_DDL_STATEMENTS:
                     connection.execute(stmt)
                 seeded = seed_parameter_registry_in_tx(connection, catalog=catalog)
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION};")
@@ -1136,15 +1236,16 @@ def ensure_schema_and_migrate(
         _migrate_v3_to_v4(db_path)
         _migrate_v4_to_v5(db_path)
         _migrate_v5_to_v6(db_path)
-        v7_rep = _migrate_v6_to_v7(db_path)
+        _migrate_v6_to_v7(db_path)
+        v8_rep = _migrate_v7_to_v8(db_path)
         return MigrationReport(
             from_version=1,
-            to_version=v7_rep.to_version,
+            to_version=v8_rep.to_version,
             seeded_parameters=v2_rep.seeded_parameters,
             mapped_legacy_ids=v2_rep.mapped_legacy_ids,
             unmapped_legacy_ids=v2_rep.unmapped_legacy_ids,
             preserved_counts=v2_rep.preserved_counts,
-            wal_mode=v7_rep.wal_mode,
+            wal_mode=v8_rep.wal_mode,
         )
 
     if current_version == 2:
@@ -1152,44 +1253,57 @@ def ensure_schema_and_migrate(
         _migrate_v3_to_v4(db_path)
         _migrate_v4_to_v5(db_path)
         _migrate_v5_to_v6(db_path)
-        v7_rep = _migrate_v6_to_v7(db_path)
+        _migrate_v6_to_v7(db_path)
+        v8_rep = _migrate_v7_to_v8(db_path)
         return MigrationReport(
             from_version=2,
-            to_version=v7_rep.to_version,
-            wal_mode=v7_rep.wal_mode,
+            to_version=v8_rep.to_version,
+            wal_mode=v8_rep.wal_mode,
         )
 
     if current_version == 3:
         _migrate_v3_to_v4(db_path)
         _migrate_v4_to_v5(db_path)
         _migrate_v5_to_v6(db_path)
-        v7_rep = _migrate_v6_to_v7(db_path)
+        _migrate_v6_to_v7(db_path)
+        v8_rep = _migrate_v7_to_v8(db_path)
         return MigrationReport(
             from_version=3,
-            to_version=v7_rep.to_version,
-            wal_mode=v7_rep.wal_mode,
+            to_version=v8_rep.to_version,
+            wal_mode=v8_rep.wal_mode,
         )
 
     if current_version == 4:
         _migrate_v4_to_v5(db_path)
         _migrate_v5_to_v6(db_path)
-        v7_rep = _migrate_v6_to_v7(db_path)
+        _migrate_v6_to_v7(db_path)
+        v8_rep = _migrate_v7_to_v8(db_path)
         return MigrationReport(
             from_version=4,
-            to_version=v7_rep.to_version,
-            wal_mode=v7_rep.wal_mode,
+            to_version=v8_rep.to_version,
+            wal_mode=v8_rep.wal_mode,
         )
 
     if current_version == 5:
         _migrate_v5_to_v6(db_path)
-        v7_rep = _migrate_v6_to_v7(db_path)
+        _migrate_v6_to_v7(db_path)
+        v8_rep = _migrate_v7_to_v8(db_path)
         return MigrationReport(
             from_version=5,
-            to_version=v7_rep.to_version,
-            wal_mode=v7_rep.wal_mode,
+            to_version=v8_rep.to_version,
+            wal_mode=v8_rep.wal_mode,
         )
 
     if current_version == 6:
-        return _migrate_v6_to_v7(db_path)
+        _migrate_v6_to_v7(db_path)
+        v8_rep = _migrate_v7_to_v8(db_path)
+        return MigrationReport(
+            from_version=6,
+            to_version=v8_rep.to_version,
+            wal_mode=v8_rep.wal_mode,
+        )
+
+    if current_version == 7:
+        return _migrate_v7_to_v8(db_path)
 
     raise RuntimeError(f"Unsupported schema version {current_version}.")

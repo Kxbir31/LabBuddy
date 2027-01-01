@@ -19,7 +19,8 @@ from api.schemas.analytics import (
 from app.exceptions import ResourceNotFoundError
 from database.models import HistoryPoint
 from database.repository import ReportRepository
-from memory.memory_service import rebuild_user_memory
+from memory.profile_builder import _filter_usable_history, build_test_profile
+from memory.transition_engine import build_transition
 from services.result_schemas import ResultStatus
 
 
@@ -41,10 +42,6 @@ class AnalyticsService:
 
         histories = self.repository.get_all_user_test_histories(user_id)
         profiles = self.repository.get_all_user_test_profiles(user_id)
-        # Historical backfill: if active verified reports exist without derived profiles, rebuild once.
-        if histories and not profiles:
-            rebuild_user_memory(self.repository, user_id)
-            profiles = self.repository.get_all_user_test_profiles(user_id)
 
         latest_items: list[DashboardLatestResultItem] = []
         high_items: list[DashboardLatestResultItem] = []
@@ -81,6 +78,8 @@ class AnalyticsService:
                 other_items.append(item)
 
             profile = profiles.get(tid)
+            if profile is None and _filter_usable_history(tid, history):
+                profile = build_test_profile(user_id, tid, history)
             latest_note = self.repository.get_latest_explanation(user_id, tid)
             note_stale = (
                 is_explanation_stale(self.repository, latest_note)
@@ -323,6 +322,8 @@ class AnalyticsService:
 
         comparison = self._build_comparison(filtered)
         profile = self.repository.get_test_profile(user_id, test_id)
+        if profile is None and _filter_usable_history(test_id, full_history):
+            profile = build_test_profile(user_id, test_id, full_history)
         derived_profile = (
             DerivedProfileSummary(
                 times_seen=profile.times_seen,
@@ -336,6 +337,15 @@ class AnalyticsService:
             else None
         )
 
+        stored_transitions = self.repository.get_change_log(user_id, test_id=test_id)
+        if not stored_transitions and len(full_history) >= 2:
+            computed_transitions = []
+            for idx in range(1, len(full_history)):
+                tr = build_transition(full_history[idx - 1], full_history[idx])
+                if tr is not None:
+                    computed_transitions.append(tr)
+            stored_transitions = computed_transitions
+
         transitions = [
             TransitionSummaryItem(
                 report_id=tr.report_id,
@@ -347,7 +357,7 @@ class AnalyticsService:
                 percent_change=tr.percent_change,
                 range_differs=tr.range_differs,
             )
-            for tr in self.repository.get_change_log(user_id, test_id=test_id)
+            for tr in stored_transitions
         ]
 
         return TestAnalyticsData(

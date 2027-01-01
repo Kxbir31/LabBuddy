@@ -102,7 +102,7 @@ def _build_digital_pdf(lines: list[str]) -> bytes:
 
 
 def test_db_batch_retrieval_idempotency_backfill_and_rollback(tmp_path: Path) -> None:
-    """Verify DB batch history, duplicate protection, rollback, and automatic profile backfill."""
+    """Verify DB batch history, duplicate protection, rollback, and read-only dashboard calculation."""
     repo = ReportRepository(tmp_path / "longitudinal.db")
     repo.create_user("u1", "u1@example.com", "User 1", "hash")
     r1_ing = _make_ing("h_dup", "rep1.pdf")
@@ -128,7 +128,7 @@ def test_db_batch_retrieval_idempotency_backfill_and_rollback(tmp_path: Path) ->
     finally:
         conn.close()
 
-    # Clear test_profiles and verify AnalyticsService backfills automatically from stored reports.
+    # Clear test_profiles and verify AnalyticsService calculates trends read-only without persisting.
     conn = open_connection(repo.db_path)
     try:
         with conn:
@@ -139,7 +139,10 @@ def test_db_batch_retrieval_idempotency_backfill_and_rollback(tmp_path: Path) ->
     dash = AnalyticsService(repo).get_dashboard("u1")
     assert dash.total_reports == 1
     assert len(dash.available_trends) == 2
-    assert repo.get_test_profile("u1", "CBC_HEMOGLOBIN") is not None
+    by_id = {tr.test_id: tr for tr in dash.available_trends}
+    assert by_id["CBC_HEMOGLOBIN"].watch_state == "abnormal"
+    assert by_id["CBC_WBC"].watch_state == "normal"
+    assert repo.get_test_profile("u1", "CBC_HEMOGLOBIN") is None
 
 
 @pytest.mark.parametrize(

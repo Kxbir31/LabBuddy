@@ -314,6 +314,7 @@ class ResetOperationStatus(StrEnum):
     REQUESTED = "REQUESTED"
     CHAT_DELETE_PENDING = "CHAT_DELETE_PENDING"
     CLINICAL_DELETE_PENDING = "CLINICAL_DELETE_PENDING"
+    FINALIZATION_PENDING = "FINALIZATION_PENDING"
     RECOVERY_REQUIRED = "RECOVERY_REQUIRED"
     COMPLETED = "COMPLETED"
 
@@ -324,6 +325,7 @@ class ResetOperationPhase(StrEnum):
     REQUESTED = "REQUESTED"
     CHAT_DELETE = "CHAT_DELETE"
     CLINICAL_DELETE = "CLINICAL_DELETE"
+    FINALIZATION = "FINALIZATION"
     COMPLETED = "COMPLETED"
 
 
@@ -352,6 +354,7 @@ class ResetOperationRecord(BaseModel):
     ownership_state: ResetOwnershipState = ResetOwnershipState.UNCLAIMED
     pending_worker_id: str | None = None
     pending_claim_generation: int | None = None
+    activation_token: str | None = None
     completion_token: str | None = None
     created_at: datetime.datetime
     updated_at: datetime.datetime
@@ -400,8 +403,18 @@ class ResetChatFenceClaim(BaseModel):
     lease_expires_at: str = ""
 
 
+class ResetActivationAuthorization(BaseModel):
+    """Durable clinical activation token authorizing Stage D chat-gate activation."""
+
+    operation_id: str
+    user_id: str
+    worker_id: str
+    claim_generation: int
+    activation_token: str
+
+
 class ResetCompletionAuthorization(BaseModel):
-    """Single-use completion authorization issued only after clinical deletion & COMPLETED commit."""
+    """Single-use completion authorization issued after clinical deletion for chat-gate reopening."""
 
     operation_id: str
     user_id: str

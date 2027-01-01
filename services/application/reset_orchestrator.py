@@ -29,6 +29,7 @@ from app.exceptions import (
     classify_sqlite_error,
 )
 from database.models import (
+    ResetActivationAuthorization,
     ResetChatFenceClaim,
     ResetCompletionAuthorization,
     ResetOperationPhase,
@@ -83,6 +84,7 @@ class ResetOrchestrator:
             session_service = FencedSqliteSessionService(
                 db_path=str(session_service._db_path),
                 clinical_verifier=repository.verify_completion_authorization,
+                activation_verifier=repository.verify_activation_authorization,
             )
         self.session_service = session_service
         self.chat_db_path = chat_db_path
@@ -94,6 +96,9 @@ class ResetOrchestrator:
         if self.chat_fence_store is not None:
             self.chat_fence_store.set_clinical_verifier(
                 self.repository.verify_completion_authorization
+            )
+            self.chat_fence_store.set_activation_verifier(
+                self.repository.verify_activation_authorization
             )
 
     def _build_chat_fence_store(self) -> ChatFenceStore | None:
@@ -107,6 +112,7 @@ class ResetOrchestrator:
                 resolved,
                 clock=self._clock,
                 clinical_verifier=self.repository.verify_completion_authorization,
+                activation_verifier=self.repository.verify_activation_authorization,
             )
             if resolved is not None
             else None
@@ -182,7 +188,8 @@ class ResetOrchestrator:
         )
         claim = self._make_claim(activated_rec)
 
-        # Stage D: Activate new chat owner only after clinical activation.
+        # Stage D: Activate new chat owner only after clinical activation and verification.
+        activation_auth = self.repository.make_activation_authorization(activated_rec)
         chat_claim: ResetChatFenceClaim | None = None
         if self.chat_fence_store is not None:
             chat_claim = self.chat_fence_store.activate_chat_reset_ownership(
@@ -192,6 +199,8 @@ class ResetOrchestrator:
                 worker_id=claim.worker_id,
                 expected_reset_fence_generation=revoked_rfg,
                 lease_expires_at=claim.lease_expires_at,
+                activation_auth=activation_auth,
+                activation_verifier=self.repository.verify_activation_authorization,
             )
 
         return claim, chat_claim, activated_rec
@@ -410,26 +419,104 @@ class ResetOrchestrator:
     ) -> None:
         if self.chat_fence_store is None or completion_auth is None:
             return
-        try:
-            self.chat_fence_store.reopen_gate_after_reset(
-                completion_auth,
-                chat_generation=(
-                    chat_claim.chat_generation if chat_claim is not None else None
-                ),
-                reset_fence_generation=(
-                    chat_claim.reset_fence_generation
-                    if chat_claim is not None
-                    else None
-                ),
-                clinical_verifier=self.repository.verify_completion_authorization,
+        self.chat_fence_store.reopen_gate_after_reset(
+            completion_auth,
+            chat_generation=(
+                chat_claim.chat_generation if chat_claim is not None else None
+            ),
+            reset_fence_generation=(
+                chat_claim.reset_fence_generation
+                if chat_claim is not None
+                else None
+            ),
+            clinical_verifier=self.repository.verify_completion_authorization,
+        )
+        if self.chat_fence_store.is_gate_closed(completion_auth.user_id):
+            raise RuntimeError("Chat gate remained closed after reopening attempt.")
+
+    def _are_both_gates_open(self, user_id: str) -> bool:
+        if self.repository.is_mutation_gate_closed(user_id):
+            return False
+        if self.chat_fence_store is not None and self.chat_fence_store.is_gate_closed(user_id):
+            return False
+        return True
+
+    async def _verify_or_reconcile_completed_operation(
+        self, user_id: str, operation_id: str
+    ) -> UserDataResetData:
+        """Verify both gates are open for a COMPLETED operation; reconcile chat gate if needed."""
+        if (
+            self.chat_fence_store is not None
+            and await asyncio.to_thread(self.chat_fence_store.is_gate_closed, user_id)
+        ):
+            comp_auth = await asyncio.to_thread(
+                self.repository.get_completion_authorization, user_id, operation_id
             )
-        except StaleResetClaimDomainError as exc:
-            logger.warning(
-                "Skipped reopening chat gate op=%s (claim=%s): %s",
-                completion_auth.operation_id,
-                completion_auth.claim_generation,
-                type(exc).__name__,
+            if comp_auth is None:
+                raise StorageOperationError(
+                    "Unable to verify reset completion gate authorization right now. Please retry.",
+                    error_code="chat_gate_reopen_failed",
+                    retryable=True,
+                    operation_id=operation_id,
+                )
+            try:
+                await asyncio.to_thread(
+                    self.chat_fence_store.reconcile_completed_gate,
+                    comp_auth,
+                    clinical_verifier=self.repository.verify_completion_authorization,
+                )
+            except StaleResetClaimDomainError as exc:
+                raise StorageOperationError(
+                    "Unable to reopen conversation access after reset. Please retry.",
+                    error_code="CHAT_GATE_REOPEN_FAILED",
+                    retryable=True,
+                    operation_id=operation_id,
+                ) from exc
+            except sqlite3.Error as exc:
+                classified = classify_sqlite_error(exc)
+                if classified is not None:
+                    raise type(classified)(
+                        classified.message,
+                        error_code=classified.error_code,
+                        retryable=classified.retryable,
+                        operation_id=operation_id,
+                    ) from exc
+                raise StorageOperationError(
+                    "Unable to reopen conversation access after reset. Please retry.",
+                    error_code="CHAT_GATE_REOPEN_FAILED",
+                    retryable=True,
+                    operation_id=operation_id,
+                ) from exc
+            except Exception as exc:
+                raise StorageOperationError(
+                    "Unable to reopen conversation access after reset. Please retry.",
+                    error_code="CHAT_GATE_REOPEN_FAILED",
+                    retryable=True,
+                    operation_id=operation_id,
+                ) from exc
+
+        both_open = await asyncio.to_thread(self._are_both_gates_open, user_id)
+        if not both_open:
+            latest = await asyncio.to_thread(
+                self.journal.get_operation, user_id, operation_id
             )
+            return UserDataResetData(
+                operation_id=operation_id,
+                status=latest.status.value,
+                phase=latest.phase.value,
+                reset_completed=False,
+                account_retained=True,
+                other_sessions_revoked=False,
+            )
+
+        return UserDataResetData(
+            operation_id=operation_id,
+            status=ResetOperationStatus.COMPLETED.value,
+            phase=ResetOperationPhase.COMPLETED.value,
+            reset_completed=True,
+            account_retained=True,
+            other_sessions_revoked=True,
+        )
 
     async def _run_claimed_operation(
         self,
@@ -470,25 +557,8 @@ class ResetOrchestrator:
                 self.journal.get_operation, user_id, operation_id
             )
             if current.status == ResetOperationStatus.COMPLETED:
-                if self.chat_fence_store is not None:
-                    comp_auth = await asyncio.to_thread(
-                        self.repository.get_completion_authorization,
-                        user_id,
-                        operation_id,
-                    )
-                    if comp_auth is not None:
-                        await asyncio.to_thread(
-                            self.chat_fence_store.reconcile_completed_gate,
-                            comp_auth,
-                            clinical_verifier=self.repository.verify_completion_authorization,
-                        )
-                return UserDataResetData(
-                    operation_id=operation_id,
-                    status="COMPLETED",
-                    phase="COMPLETED",
-                    reset_completed=True,
-                    account_retained=True,
-                    other_sessions_revoked=True,
+                return await self._verify_or_reconcile_completed_operation(
+                    user_id, operation_id
                 )
 
             if current.phase in {
@@ -567,12 +637,13 @@ class ResetOrchestrator:
                     ) from exc
 
                 try:
-                    completion_auth = await asyncio.to_thread(
+                    await asyncio.to_thread(
                         self.repository.delete_all_user_data,
                         user_id,
                         keep_token_hash=keep_token_hash,
                         operation_id=operation_id,
                         claim=claim,
+                        finalize=False,
                     )
                 except StaleResetClaimDomainError:
                     raise
@@ -593,10 +664,112 @@ class ResetOrchestrator:
                         ),
                     ) from exc
 
-                await asyncio.to_thread(
-                    self._reopen_chat_gate_with_auth,
-                    completion_auth=completion_auth,
-                    chat_claim=chat_claim,
+                current = await asyncio.to_thread(
+                    self.journal.get_operation, user_id, operation_id
+                )
+
+            if current.phase == ResetOperationPhase.FINALIZATION:
+                if current.status == ResetOperationStatus.RECOVERY_REQUIRED:
+                    current = await asyncio.to_thread(
+                        self.journal.transition_operation,
+                        user_id,
+                        operation_id,
+                        ResetOperationStatus.FINALIZATION_PENDING,
+                        claim=claim,
+                    )
+                claim = await asyncio.to_thread(self._renew_clinical_claim, claim)
+                try:
+                    if not await asyncio.to_thread(
+                        self.repository.are_clinical_records_empty, user_id
+                    ):
+                        raise RuntimeError("Clinical records remained prior to finalization.")
+                    await self._verify_adk_chat_empty(user_id, set())
+                except StaleResetClaimDomainError:
+                    raise
+                except Exception as exc:
+                    logger.error(
+                        "Finalization emptiness check failed (user_id=%s op=%s): %s",
+                        user_id,
+                        operation_id,
+                        type(exc).__name__,
+                    )
+                    raise self._map_stage_failure(
+                        exc,
+                        claim=claim,
+                        default_failure_code="CLINICAL_DELETION_FAILED",
+                        default_http_code="clinical_deletion_failed",
+                        default_message=(
+                            "Unable to verify workspace deletion before finalization. Please retry."
+                        ),
+                    ) from exc
+
+                try:
+                    completion_auth = await asyncio.to_thread(
+                        self.repository.get_completion_authorization,
+                        user_id,
+                        operation_id,
+                        claim=claim,
+                    )
+                    if completion_auth is None:
+                        raise RuntimeError("Missing completion authorization for finalization.")
+                    await asyncio.to_thread(
+                        self._reopen_chat_gate_with_auth,
+                        completion_auth=completion_auth,
+                        chat_claim=chat_claim,
+                    )
+                except StaleResetClaimDomainError:
+                    raise
+                except Exception as exc:
+                    logger.error(
+                        "Chat gate reopening failed during finalization (user_id=%s op=%s): %s",
+                        user_id,
+                        operation_id,
+                        type(exc).__name__,
+                    )
+                    raise self._map_stage_failure(
+                        exc,
+                        claim=claim,
+                        default_failure_code="CHAT_GATE_REOPEN_FAILED",
+                        default_http_code="chat_gate_reopen_failed",
+                        default_message=(
+                            "Workspace data was deleted, but conversation access could not be reopened yet. Please retry."
+                        ),
+                    ) from exc
+
+                try:
+                    await asyncio.to_thread(
+                        self.repository.finalize_reset_operation,
+                        user_id,
+                        operation_id,
+                        claim=claim,
+                    )
+                except StaleResetClaimDomainError:
+                    raise
+                except Exception as exc:
+                    logger.error(
+                        "Clinical finalization commit failed (user_id=%s op=%s): %s",
+                        user_id,
+                        operation_id,
+                        type(exc).__name__,
+                    )
+                    raise self._map_stage_failure(
+                        exc,
+                        claim=claim,
+                        default_failure_code="CLINICAL_FINALIZATION_FAILED",
+                        default_http_code="clinical_finalization_failed",
+                        default_message=(
+                            "Unable to finalize reset completion right now. Please retry."
+                        ),
+                    ) from exc
+
+            both_open = await asyncio.to_thread(self._are_both_gates_open, user_id)
+            if not both_open:
+                raise self._map_stage_failure(
+                    RuntimeError("Mutation gates failed final post-completion verification."),
+                    claim=claim,
+                    default_failure_code="GATE_VERIFICATION_FAILED",
+                    default_http_code="gate_verification_failed",
+                    default_message="Reset gates did not verify open. Please retry.",
                 )
 
             return UserDataResetData(
@@ -617,14 +790,17 @@ class ResetOrchestrator:
             latest = await asyncio.to_thread(
                 self.journal.get_operation, user_id, operation_id
             )
-            done = latest.status == ResetOperationStatus.COMPLETED
+            if latest.status == ResetOperationStatus.COMPLETED:
+                return await self._verify_or_reconcile_completed_operation(
+                    user_id, operation_id
+                )
             return UserDataResetData(
                 operation_id=operation_id,
                 status=latest.status.value,
                 phase=latest.phase.value,
-                reset_completed=done,
+                reset_completed=False,
                 account_retained=True,
-                other_sessions_revoked=done,
+                other_sessions_revoked=False,
             )
         finally:
             try:
@@ -666,13 +842,8 @@ class ResetOrchestrator:
                 )
 
         if record.status == ResetOperationStatus.COMPLETED:
-            return UserDataResetData(
-                operation_id=record.operation_id,
-                status="COMPLETED",
-                phase="COMPLETED",
-                reset_completed=True,
-                account_retained=True,
-                other_sessions_revoked=True,
+            return await self._verify_or_reconcile_completed_operation(
+                user_id, record.operation_id
             )
 
         try:
@@ -685,24 +856,22 @@ class ResetOrchestrator:
             latest = await asyncio.to_thread(
                 self.journal.get_operation, user_id, record.operation_id
             )
-            done = latest.status == ResetOperationStatus.COMPLETED
+            if latest.status == ResetOperationStatus.COMPLETED:
+                return await self._verify_or_reconcile_completed_operation(
+                    user_id, latest.operation_id
+                )
             return UserDataResetData(
                 operation_id=latest.operation_id,
                 status=latest.status.value,
                 phase=latest.phase.value,
-                reset_completed=done,
+                reset_completed=False,
                 account_retained=True,
-                other_sessions_revoked=done,
+                other_sessions_revoked=False,
             )
 
         if latest.status == ResetOperationStatus.COMPLETED:
-            return UserDataResetData(
-                operation_id=latest.operation_id,
-                status="COMPLETED",
-                phase="COMPLETED",
-                reset_completed=True,
-                account_retained=True,
-                other_sessions_revoked=True,
+            return await self._verify_or_reconcile_completed_operation(
+                user_id, latest.operation_id
             )
         if claim is None:
             return UserDataResetData(
@@ -738,13 +907,8 @@ class ResetOrchestrator:
             self.journal.get_operation, user_id, operation_id
         )
         if record.status == ResetOperationStatus.COMPLETED:
-            return UserDataResetData(
-                operation_id=record.operation_id,
-                status="COMPLETED",
-                phase="COMPLETED",
-                reset_completed=True,
-                account_retained=True,
-                other_sessions_revoked=True,
+            return await self._verify_or_reconcile_completed_operation(
+                user_id, record.operation_id
             )
 
         try:
@@ -757,24 +921,22 @@ class ResetOrchestrator:
             latest = await asyncio.to_thread(
                 self.journal.get_operation, user_id, record.operation_id
             )
-            done = latest.status == ResetOperationStatus.COMPLETED
+            if latest.status == ResetOperationStatus.COMPLETED:
+                return await self._verify_or_reconcile_completed_operation(
+                    user_id, latest.operation_id
+                )
             return UserDataResetData(
                 operation_id=latest.operation_id,
                 status=latest.status.value,
                 phase=latest.phase.value,
-                reset_completed=done,
+                reset_completed=False,
                 account_retained=True,
-                other_sessions_revoked=done,
+                other_sessions_revoked=False,
             )
 
         if latest.status == ResetOperationStatus.COMPLETED:
-            return UserDataResetData(
-                operation_id=latest.operation_id,
-                status="COMPLETED",
-                phase="COMPLETED",
-                reset_completed=True,
-                account_retained=True,
-                other_sessions_revoked=True,
+            return await self._verify_or_reconcile_completed_operation(
+                user_id, latest.operation_id
             )
         if claim is None:
             return UserDataResetData(
@@ -851,10 +1013,18 @@ class ResetOrchestrator:
                 comp_auth = await asyncio.to_thread(
                     self.repository.get_completion_authorization, uid, op_id
                 )
-                if comp_auth is not None:
+                if comp_auth is None:
+                    continue
+                try:
                     await asyncio.to_thread(
                         self.chat_fence_store.reconcile_completed_gate,
                         comp_auth,
                         clinical_verifier=self.repository.verify_completion_authorization,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "Startup completed-gate reconciliation deferred op=%s: %s",
+                        op_id,
+                        type(exc).__name__,
                     )
         return recovered_ids

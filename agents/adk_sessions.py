@@ -37,6 +37,7 @@ from agents.chat_fence import (
 )
 from database.models import (
     ChatWritePermit,
+    ResetActivationAuthorization,
     ResetChatFenceClaim,
     ResetCompletionAuthorization,
 )
@@ -690,12 +691,17 @@ class FencedSqliteSessionService(SqliteSessionService):
         db_path: str,
         *,
         clinical_verifier: Callable[[ResetCompletionAuthorization], bool] | None = None,
+        activation_verifier: Callable[[ResetActivationAuthorization], bool] | None = None,
     ) -> None:
         super().__init__(db_path=db_path)
         self._fence_schema_ready = False
         self._fence_schema_lock = asyncio.Lock()
         self.fence_store: ChatFenceStore | None = (
-            ChatFenceStore(Path(self._db_path), clinical_verifier=clinical_verifier)
+            ChatFenceStore(
+                Path(self._db_path),
+                clinical_verifier=clinical_verifier,
+                activation_verifier=activation_verifier,
+            )
             if self._db_path not in ("", ":memory:")
             else None
         )
